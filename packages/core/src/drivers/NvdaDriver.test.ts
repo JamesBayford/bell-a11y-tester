@@ -198,3 +198,42 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.stop();
   });
 });
+
+describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus", () => {
+  async function startedDriver(reports: string[]) {
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    mocks.followerJoined.mockResolvedValueOnce(undefined);
+    const { nvda } = await import("@guidepup/guidepup");
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+    mocks.nvdaPerform.mockImplementation((command) => {
+      if (command === nvda.keyboardCommands.reportCurrentFocus) mocks.speech.push(reports.shift() ?? "Old focus");
+      return Promise.resolve();
+    });
+    const driver = new NvdaDriver();
+    await driver.start();
+    return { driver, nvda };
+  }
+
+  it("probes until the marker is reported and keeps probes out of spokenLog()", async () => {
+    const { driver, nvda } = await startedDriver(["Watch now link", "Bell Tester amber birch cobalt grouping"]);
+    await driver.waitForFocus("bell tester amberbirch cobalt");
+    const commands = mocks.nvdaPerform.mock.calls.map(([command]) => command);
+    expect(commands).toEqual([
+      nvda.keyboardCommands.reportCurrentFocus,
+      nvda.keyboardCommands.reportTitle,
+      nvda.keyboardCommands.reportCurrentFocus,
+    ]);
+    expect(await driver.spokenLog()).toEqual([]);
+    await driver.stop();
+  });
+
+  it("fails after capped attempts without echoing what NVDA spoke", async () => {
+    const { driver, nvda } = await startedDriver([]);
+    const error = (await driver.waitForFocus("Bell Tester amber").catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch(/did not report focus .* after 20 attempts/);
+    expect(error.message).not.toContain("Old focus");
+    const probes = mocks.nvdaPerform.mock.calls.filter(([command]) => command === nvda.keyboardCommands.reportCurrentFocus);
+    expect(probes).toHaveLength(20);
+    await driver.stop();
+  });
+});

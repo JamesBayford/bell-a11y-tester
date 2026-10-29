@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { randomInt } from "node:crypto";
 import { promisify } from "node:util";
 import type { Page } from "playwright";
 import { nvda, WindowsKeyCodes, WindowsModifiers } from "@guidepup/guidepup";
@@ -10,12 +9,17 @@ import {
   startLoopbackRelay,
   type LoopbackRelay,
 } from "../nvda/loopbackRelay.js";
+import { uniqueMarker } from "../util/marker.js";
+import { redactUrl } from "../util/redactUrl.js";
 import type { NavKind, ScreenReaderDriver } from "./ScreenReaderDriver.js";
+
+export { uniqueMarker as focusTitleMarker } from "../util/marker.js";
 
 const execFileAsync = promisify(execFile);
 
 // Alt+Esc visits every top-level window in turn, so busy desktops can need many tries.
 const MAX_FOCUS_ATTEMPTS = 30;
+const MAX_FOCUS_PROBES = 20;
 const QUIT_TIMEOUT_MS = 10_000;
 // Guidepup waits until NVDA has been silent for 1s, so multi-part announcements are captured whole.
 const CAPTURE = true;
@@ -34,17 +38,6 @@ const NAV_COMMANDS: Record<NavKind, { next: NvdaCommand; previous: NvdaCommand }
 
 // NVDA speaks "A11y" as "A 11y", so compare titles without whitespace.
 const squash = (text: string) => text.replace(/\s+/g, "").toLowerCase();
-
-const MARKER_WORDS = [
-  "amber", "birch", "cobalt", "delta", "ember", "fjord", "granite", "harbor",
-  "indigo", "juniper", "kestrel", "lantern", "meadow", "nectar", "orchid", "pebble",
-];
-
-// Letters only: NVDA reads digits and symbols unpredictably.
-export function focusTitleMarker(): string {
-  const words = Array.from({ length: 3 }, () => MARKER_WORDS[randomInt(MARKER_WORDS.length)]);
-  return `Bell Tester ${words.join(" ")}`;
-}
 
 // Guidepup's nvda is a process-wide singleton that stays unusable while a start() is unsettled.
 let nvdaStartUnsettled = false;
@@ -66,19 +59,6 @@ export function assertKnownKey(key: string): void {
       (part) => !Object.hasOwn(WindowsModifiers, part) && !Object.hasOwn(WindowsKeyCodes, part) && !/^\d$/.test(part),
     );
   if (unknown.length > 0) throw new Error(`Unknown key ${JSON.stringify(unknown.join("+"))} in "${key}".`);
-}
-
-// Query strings and fragments can carry tokens, so they never reach error messages.
-function redactUrl(raw: string): string {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return "an unparseable URL";
-  }
-  if (url.protocol === "http:" || url.protocol === "https:") return `${url.origin}${url.pathname}`;
-  if (url.protocol === "file:") return `file://${url.pathname}`;
-  return url.protocol;
 }
 
 export class NvdaDriver implements ScreenReaderDriver {
@@ -160,7 +140,7 @@ export class NvdaDriver implements ScreenReaderDriver {
     await page.bringToFront();
 
     // Playwright emulates focus (hasFocus() is always true), so a unique title is what tells our window apart.
-    const marker = focusTitleMarker();
+    const marker = uniqueMarker();
     const saved = await page.evaluate((t) => {
       // getElementsByTagName also matches SVG <title>, which document.title ignores.
       const existing = [...document.getElementsByTagName("title")].find((el) => el instanceof HTMLTitleElement);
@@ -210,6 +190,23 @@ export class NvdaDriver implements ScreenReaderDriver {
       throw restoreError;
     }
     if (failed) throw failure;
+  }
+
+  async waitForFocus(marker: string): Promise<void> {
+    const relay = this.#relay;
+    if (!relay) throw new Error("NvdaDriver is not started.");
+    for (let attempt = 0; attempt < MAX_FOCUS_PROBES; attempt++) {
+      // Probes bypass #run so they never reach spokenLog().
+      relay.clearSpeech();
+      await nvda.perform(nvda.keyboardCommands.reportCurrentFocus, { capture: "initial" });
+      if (squash(relay.takeSpeech().join(" ")).includes(squash(marker))) {
+        relay.clearSpeech();
+        return;
+      }
+      // A different script resets NVDA's repeat count; a quick second NVDA+Tab would spell the name.
+      await nvda.perform(nvda.keyboardCommands.reportTitle, { capture: "initial" });
+    }
+    throw new Error(`NVDA did not report focus on the expected element after ${MAX_FOCUS_PROBES} attempts.`);
   }
 
   press(key: string): Promise<string[]> {

@@ -6,6 +6,7 @@ export * from "./drivers/NvdaDriver.js";
 export * from "./drivers/ScreenReaderDriver.js";
 export * from "./nvda/loopbackRelay.js";
 export * from "./rules/rules.js";
+export * from "./runner/session.js";
 export * from "./speech/matchExpectation.js";
 export * from "./speech/nvdaVocab.en.js";
 export * from "./speech/parseNvda.js";
