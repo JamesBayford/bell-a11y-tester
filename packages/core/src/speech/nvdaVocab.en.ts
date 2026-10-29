@@ -237,3 +237,16 @@ export const NVDA_MESSAGES = {
   // chromium.supportedAriaDetailsRoles / gecko_ia2._normalizeDetailsRole.
   hasDetails: /^has (?:details|comment|foot note)$/,
 } as const;
+
+/** Common symbols NVDA speaks at the default "some" level; locale/en/symbols.dic (NVDA 2026.2). */
+export const NVDA_SYMBOLS: Readonly<Record<string, string>> = {
+  "&": "and",
+  "%": "percent",
+  "/": "slash",
+  "+": "plus",
+  "@": "at",
+  "*": "star",
+  "®": "registered",
+  "™": "trademark",
+  "©": "copyright",
+};

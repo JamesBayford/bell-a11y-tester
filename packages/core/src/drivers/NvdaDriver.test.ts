@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  nvdaStart: vi.fn<() => Promise<void>>(),
+  nvdaStart: vi.fn<(options: unknown) => Promise<void>>(),
   nvdaPerform: vi.fn<(command: unknown, options?: unknown) => Promise<void>>(),
   nvdaPress: vi.fn<(key: string) => Promise<void>>(),
   relayClose: vi.fn(() => Promise.resolve()),
@@ -36,7 +36,7 @@ vi.mock("node:child_process", () => ({
 vi.mock("../nvda/loopbackRelay.js", () => ({
   loadNvdaRelayCert: () => ({ certPem: "", keyPem: "", fingerprint: "" }),
   nvdaExecutablePath: () => "nvda.exe",
-  nvdaLoopbackSettings: () => ({}),
+  nvdaLoopbackSettings: () => ({ remote: { controlServer: { host: "relay" } } }),
   startLoopbackRelay: () =>
     Promise.resolve({
       followerJoined: mocks.followerJoined(),
@@ -66,12 +66,32 @@ describe("assertKnownKey", () => {
   });
 });
 
-describe("focusTitleMarker", () => {
-  it("uses letters and spaces only and differs between calls", async () => {
-    const { focusTitleMarker } = await import("./NvdaDriver.js");
-    const markers = Array.from({ length: 5 }, () => focusTitleMarker());
-    for (const marker of markers) expect(marker).toMatch(/^[A-Za-z ]+$/);
-    expect(new Set(markers).size).toBeGreaterThan(1);
+describe("NVDA_SESSION_SETTINGS", () => {
+  it("shares no section with the real relay settings", async () => {
+    const relay = await vi.importActual<typeof import("../nvda/loopbackRelay.js")>("../nvda/loopbackRelay.js");
+    const { NVDA_SESSION_SETTINGS } = await import("./NvdaDriver.js");
+    const relaySections = Object.keys(relay.nvdaLoopbackSettings("ab:cd"));
+    expect(relaySections).toEqual(["remote"]);
+    expect(relaySections.filter((section) => Object.hasOwn(NVDA_SESSION_SETTINGS, section))).toEqual([]);
+  });
+});
+
+describe.runIf(process.platform === "win32")("NvdaDriver.start settings", () => {
+  it("passes the session settings merged with the relay settings to nvda.start", async () => {
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+
+    await expect(new NvdaDriver().start()).rejects.toThrow("NVDA did not connect");
+    expect(mocks.nvdaStart).toHaveBeenCalledWith({
+      settings: {
+        mouse: { enableMouseTracking: false },
+        presentation: { reportHelpBalloons: false, reportTooltips: false },
+        speech: { symbolLevel: 100 },
+        documentFormatting: { reportLinkType: true },
+        remote: { controlServer: { host: "relay" } },
+      },
+      capture: true,
+    });
   });
 });
 
@@ -195,6 +215,17 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
   it("throws the restore error when focusing succeeded", async () => {
     const { driver, page } = await startedDriver({ findsWindow: true, restoreFails: true });
     await expect(driver.focusWebContent(page)).rejects.toThrow(/^page closed$/);
+    await driver.stop();
+  });
+
+  it("waitForFocus skips the reportTitle reset after the final probe", async () => {
+    const { driver } = await startedDriver({ findsWindow: false });
+    await expect(driver.waitForFocus("Bell Tester amber")).rejects.toThrow(/after 20 attempts/);
+    const { nvda } = await import("@guidepup/guidepup");
+    const commands = mocks.nvdaPerform.mock.calls.map(([command]) => command);
+    expect(commands.filter((c) => c === nvda.keyboardCommands.reportCurrentFocus)).toHaveLength(20);
+    expect(commands.filter((c) => c === nvda.keyboardCommands.reportTitle)).toHaveLength(19);
+    expect(commands.at(-1)).toBe(nvda.keyboardCommands.reportCurrentFocus);
     await driver.stop();
   });
 });

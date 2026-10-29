@@ -201,6 +201,16 @@ describe("buildExpectations", () => {
     ]);
   });
 
+  it("marks hidden=until-found content hidden (Chromium exposes the element with an empty name)", async () => {
+    const list = await build(
+      `<h2>Shown</h2><h3 hidden="until-found">Collapsed</h3><div hidden="until-found"><h3>Inner</h3></div>`,
+    );
+    expect(list.map((e) => [e.role, e.name, e.hidden])).toEqual([
+      ["heading", "Shown", false],
+      ["heading", "", true],
+    ]);
+  });
+
   it("distinguishes tabbable, tabindex=-1 and disabled", async () => {
     const list = await build(
       `<button>Tab</button><button tabindex="-1">Neg</button><button disabled>Dis</button><div role="button" tabindex="0">Div</div>`,

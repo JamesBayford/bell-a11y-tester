@@ -13,8 +13,6 @@ import { uniqueMarker } from "../util/marker.js";
 import { redactUrl } from "../util/redactUrl.js";
 import type { NavKind, ScreenReaderDriver } from "./ScreenReaderDriver.js";
 
-export { uniqueMarker as focusTitleMarker } from "../util/marker.js";
-
 const execFileAsync = promisify(execFile);
 
 // Alt+Esc visits every top-level window in turn, so busy desktops can need many tries.
@@ -23,6 +21,17 @@ const MAX_FOCUS_PROBES = 20;
 const QUIT_TIMEOUT_MS = 10_000;
 // Guidepup waits until NVDA has been silent for 1s, so multi-part announcements are captured whole.
 const CAPTURE = true;
+
+// Key names from NVDA 2026.2 configSpec; must not share a section with nvdaLoopbackSettings (shallow-merged).
+export const NVDA_SESSION_SETTINGS = {
+  // The user's pointer must never inject speech.
+  mouse: { enableMouseTracking: false },
+  // reportHelpBalloons gates tray notifications and Windows toasts.
+  presentation: { reportHelpBalloons: false, reportTooltips: false },
+  // 100 = "some", which NVDA_SYMBOLS assumes.
+  speech: { symbolLevel: 100 },
+  documentFormatting: { reportLinkType: true },
+} as const;
 
 type NvdaCommand = keyof typeof nvda.keyboardCommands;
 
@@ -86,7 +95,8 @@ export class NvdaDriver implements ScreenReaderDriver {
       this.#relay = await startLoopbackRelay({ certPem: cert.certPem, keyPem: cert.keyPem, channel: "guidepup" });
       // nvda.start() never settles if NVDA fails to join, so let the relay's timeout fail it.
       this.#nvdaStarting = true;
-      const nvdaStart = nvda.start({ settings: nvdaLoopbackSettings(cert.fingerprint), capture: CAPTURE });
+      const settings = { ...NVDA_SESSION_SETTINGS, ...nvdaLoopbackSettings(cert.fingerprint) };
+      const nvdaStart = nvda.start({ settings, capture: CAPTURE });
       const settled = () => {
         nvdaStartUnsettled = false;
       };
@@ -199,12 +209,9 @@ export class NvdaDriver implements ScreenReaderDriver {
       // Probes bypass #run so they never reach spokenLog().
       relay.clearSpeech();
       await nvda.perform(nvda.keyboardCommands.reportCurrentFocus, { capture: "initial" });
-      if (squash(relay.takeSpeech().join(" ")).includes(squash(marker))) {
-        relay.clearSpeech();
-        return;
-      }
+      if (squash(relay.takeSpeech().join(" ")).includes(squash(marker))) return;
       // A different script resets NVDA's repeat count; a quick second NVDA+Tab would spell the name.
-      await nvda.perform(nvda.keyboardCommands.reportTitle, { capture: "initial" });
+      if (attempt < MAX_FOCUS_PROBES - 1) await nvda.perform(nvda.keyboardCommands.reportTitle, { capture: "initial" });
     }
     throw new Error(`NVDA did not report focus on the expected element after ${MAX_FOCUS_PROBES} attempts.`);
   }

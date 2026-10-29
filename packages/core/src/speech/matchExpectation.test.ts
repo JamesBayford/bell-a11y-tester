@@ -16,6 +16,12 @@ describe("matchExpectation", () => {
     expect(matchExpectation("link, Smith, John", { name: "Smith, Jo" }).ok).toBe(false);
   });
 
+  it("name ignores spaces NVDA's dictionary inserts at case/digit boundaries", () => {
+    expect(matchExpectation("i Phone 17, heading, level 3", { name: "iPhone 17", role: "heading", level: 3 }).ok).toBe(true);
+    expect(matchExpectation("button, A 11y report", { name: "A11y report", role: "button" }).ok).toBe(true);
+    expect(matchExpectation("button, Save draft", { name: "Save" }).ok).toBe(false);
+  });
+
   it("reports a name mismatch", () => {
     expect(matchExpectation("button, Submit", { name: "Cancel" }).mismatches).toEqual([
       { field: "name", expected: "Cancel", actual: "Submit" },
@@ -111,6 +117,84 @@ describe("matchExpectation", () => {
   it("does not throw on empty input", () => {
     expect(() => matchExpectation("", { name: "x", role: "button", states: ["pressed"], level: 1 })).not.toThrow();
     expect(matchExpectation("", {}).ok).toBe(true);
+  });
+});
+
+describe("matchExpectation: role/states/level must share the name's announcement block", () => {
+  it("focus order: name, role, states", () => {
+    expect(matchExpectation("Menu button, button, collapsed", { name: "Menu button", role: "button", states: ["collapsed"] }).ok).toBe(true);
+    expect(matchExpectation("Plans, heading, level 2", { name: "Plans", role: "heading", level: 2 }).ok).toBe(true);
+  });
+
+  it("browse order: role, states, name", () => {
+    expect(matchExpectation("button, collapsed, Menu button", { name: "Menu button", role: "button", states: ["collapsed"] }).ok).toBe(true);
+    expect(matchExpectation("heading, level 2, Plans", { name: "Plans", role: "heading", level: 2 }).ok).toBe(true);
+  });
+
+  it("links speak states before the role", () => {
+    expect(matchExpectation("visited, link, Home", { name: "Home", role: "link", states: ["visited"] }).ok).toBe(true);
+    expect(matchExpectation("Home, visited, link", { name: "Home", role: "link", states: ["visited"] }).ok).toBe(true);
+  });
+
+  it("a landmark or container prefix does not break the block", () => {
+    const expected = { name: "Driver fixture", role: "heading", level: 1 };
+    expect(matchExpectation("main landmark, Driver fixture, heading, level 1", expected).ok).toBe(true);
+    expect(matchExpectation("main landmark, heading, level 1, Driver fixture", expected).ok).toBe(true);
+    expect(matchExpectation("Primary, navigation landmark, list, with 2 items, link, Home", { name: "Home", role: "link" }).ok).toBe(true);
+    expect(matchExpectation("Primary, navigation landmark", { name: "Primary", role: "navigation" }).ok).toBe(true);
+  });
+
+  it("a role owned by other text does not satisfy the name", () => {
+    expect(matchExpectation("First link, link, Second link", { name: "Second link", role: "link" }).mismatches).toEqual([
+      { field: "role", expected: "link", actual: "(none)" },
+    ]);
+    expect(matchExpectation("First link, link, Second link", { name: "First link", role: "link" }).ok).toBe(true);
+    expect(matchExpectation("Intro, heading, level 1, Plans", { name: "Plans", role: "heading" }).ok).toBe(false);
+    expect(matchExpectation("Plans, Intro, heading, level 1", { name: "Plans", role: "heading" }).ok).toBe(false);
+  });
+
+  it("states and level come from the name's block only", () => {
+    expect(matchExpectation("Other, button, collapsed, Menu, button", { name: "Menu", role: "button", states: ["collapsed"] }).ok).toBe(false);
+    expect(matchExpectation("heading, level 1, Intro, Plans, heading, level 3", { name: "Plans", level: 1 }).mismatches).toEqual([
+      { field: "level", expected: "1", actual: "3" },
+    ]);
+  });
+
+  // Real NVDA 2026.2 phrase for <h3><a href="#">Pixel 10</a></h3>.
+  it("a heading owns a name across one nested link/button role and its states", () => {
+    const heading = { name: "Pixel 10", role: "heading", level: 3 };
+    expect(matchExpectation("Pixel 10, same page, link, heading, level 3", heading)).toEqual({ ok: true, mismatches: [] });
+    expect(matchExpectation("Pixel 10, link, heading, level 3", heading).ok).toBe(true);
+    expect(matchExpectation("Pixel 10, visited, link, heading, level 3", heading).ok).toBe(true);
+    expect(matchExpectation("Pixel 10, button, heading, level 3", heading).ok).toBe(true);
+    expect(matchExpectation("Pixel 10, same page, link, heading, level 3", { name: "Pixel 10", role: "link" }).ok).toBe(true);
+  });
+
+  it("a heading does not own a name across text, two nested roles or a non-interactive role", () => {
+    const heading = { name: "Pixel 10", role: "heading" };
+    expect(matchExpectation("Pixel 10, link, Other, heading, level 3", heading).ok).toBe(false);
+    expect(matchExpectation("Pixel 10, link, link, heading, level 3", heading).ok).toBe(false);
+    expect(matchExpectation("Pixel 10, graphic, heading, level 3", heading).ok).toBe(false);
+    expect(matchExpectation("Pixel 10, link, list, level 3", { name: "Pixel 10", role: "list" }).ok).toBe(false);
+  });
+});
+
+describe("matchExpectation: symbols NVDA speaks as words", () => {
+  // Real NVDA 2026.2 browse-mode H phrases at the default symbol level.
+  it.each([
+    ["Internet and TV, heading, level 2", "Internet & TV", 2],
+    ["Save 20 percent today, heading, level 3", "Save 20% today", 3],
+    ["Phones slash plans, heading, level 3", "Phones/plans", 3],
+  ])("%s matches %s", (phrase, name, level) => {
+    expect(matchExpectation(phrase, { name, role: "heading", level })).toEqual({ ok: true, mismatches: [] });
+  });
+
+  it("maps +, @, *, ®, ™ and © and still rejects other words", () => {
+    expect(matchExpectation("Fibe plus TV", { name: "Fibe+TV" }).ok).toBe(true);
+    expect(matchExpectation("help at bell dot ca", { name: "help@bell dot ca" }).ok).toBe(true);
+    expect(matchExpectation("Unlimited star", { name: "Unlimited*" }).ok).toBe(true);
+    expect(matchExpectation("Crave trademark, Fibe registered, copyright 2026", { name: "Crave™, Fibe®, © 2026" }).ok).toBe(true);
+    expect(matchExpectation("Internet or TV, heading", { name: "Internet & TV", role: "heading" }).ok).toBe(false);
   });
 });
 

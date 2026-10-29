@@ -88,7 +88,8 @@ const DOM_INFO_FN = `function (scope, axFocusable) {
       html: snippet(el),
       focusable: focusable,
       tabbable: focusable && (el.tabIndex >= 0 || (el.isContentEditable && !el.hasAttribute("tabindex"))),
-      hidden: !!el.closest(${JSON.stringify(HIDDEN_ROOTS)}),
+      // Chromium still exposes the hidden="until-found" element itself, with an empty name.
+      hidden: !!el.closest(${JSON.stringify(HIDDEN_ROOTS)}) || !!el.closest('[hidden="until-found" i]'),
       current: current === "" || current === "false" ? null : ${JSON.stringify([...CURRENT_VALUES])}.indexOf(current) >= 0 ? current : "true",
       rect: { x: r.x, y: r.y, width: r.width, height: r.height }
     });
