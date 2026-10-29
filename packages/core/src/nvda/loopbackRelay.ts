@@ -26,8 +26,11 @@ export interface LoopbackRelayOptions {
 export interface LoopbackRelay {
   address(): AddressInfo;
   close(): Promise<void>;
-  // Resolves when NVDA (the follower) joins; rejects if a master waits longer than followerJoinTimeoutMs.
+  // Resolves when NVDA (the follower) joins; rejects if a master waits longer than followerJoinTimeoutMs or on close().
   followerJoined: Promise<void>;
+  /** Returns and clears NVDA's speech since the last cancel/clear, one entry per speak message. */
+  takeSpeech(): string[];
+  clearSpeech(): void;
 }
 
 export interface NvdaRelayCert {
@@ -58,6 +61,8 @@ export function startLoopbackRelay(opts: LoopbackRelayOptions): Promise<Loopback
   const followerJoinTimeoutMs = opts.followerJoinTimeoutMs ?? DEFAULT_FOLLOWER_JOIN_TIMEOUT_MS;
   const clients = new Set<Client>();
   let nextId = 1;
+  let speech: string[] = [];
+  let closing = false;
 
   let resolveFollowerJoined!: () => void;
   let rejectFollowerJoined!: (error: Error) => void;
@@ -128,6 +133,7 @@ export function startLoopbackRelay(opts: LoopbackRelayOptions): Promise<Loopback
     }
     if (!isMaster) {
       clearTimeout(followerTimer);
+      followerTimer = undefined;
       resolveFollowerJoined();
     }
 
@@ -143,7 +149,21 @@ export function startLoopbackRelay(opts: LoopbackRelayOptions): Promise<Loopback
     }
   }
 
+  // Same normalisation as guidepup NVDAClient, minus its empty parts.
+  function recordSpeech(message: Message): void {
+    if (message.type === "cancel") {
+      speech = [];
+    } else if (message.type === "speak" && Array.isArray(message.sequence)) {
+      const parts = message.sequence
+        .filter((part): part is string => typeof part === "string")
+        .map((part) => part.trim().replaceAll(/\s\s+/g, " "))
+        .filter((part) => part !== "");
+      if (parts.length > 0) speech.push(parts.join(", "));
+    }
+  }
+
   function forward(sender: Client, message: Message): void {
+    if (sender.connectionType !== "master") recordSpeech(message);
     const payload: Message = { ...message };
     delete payload.origin;
     for (const other of joinedOthers(sender)) send(other, payload, { origin: sender.id });
@@ -181,6 +201,11 @@ export function startLoopbackRelay(opts: LoopbackRelayOptions): Promise<Loopback
   }
 
   const server = createServer({ cert: opts.certPem, key: opts.keyPem }, (socket) => {
+    // A handshake finishing during close() would otherwise keep server.close() waiting forever.
+    if (closing) {
+      socket.destroy();
+      return;
+    }
     const client: Client = { id: nextId++, socket, state: "new", connectionType: undefined, protocolVersion: 1 };
     clients.add(client);
     client.joinTimer = setTimeout(() => socket.destroy(), JOIN_DEADLINE_MS);
@@ -231,10 +256,20 @@ export function startLoopbackRelay(opts: LoopbackRelayOptions): Promise<Loopback
       resolvePromise({
         address: () => server.address() as AddressInfo,
         followerJoined,
+        takeSpeech: () => {
+          const taken = speech;
+          speech = [];
+          return taken;
+        },
+        clearSpeech: () => {
+          speech = [];
+        },
         close: () =>
           new Promise<void>((done) => {
+            closing = true;
             clearInterval(ping);
             clearTimeout(followerTimer);
+            rejectFollowerJoined(new Error("The loopback relay closed before NVDA connected"));
             for (const client of clients) {
               clearTimeout(client.joinTimer);
               client.socket.destroy();

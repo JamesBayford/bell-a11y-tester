@@ -1,6 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, type TLSSocket } from "node:tls";
@@ -219,6 +220,22 @@ describe("startLoopbackRelay", () => {
     expect(master.received).toEqual([]);
   });
 
+  it("times out a new master that waits after the follower has left", async () => {
+    const relay = await startRelay(100);
+    const firstMaster = await joinMaster(relay);
+    const follower = await joinFollower(relay);
+    await follower.next();
+    await firstMaster.next();
+    follower.socket.destroy();
+    await follower.closed;
+    firstMaster.socket.destroy();
+    await firstMaster.closed;
+
+    const master = await joinMaster(relay);
+    await master.closed;
+    expect(master.received).toEqual([]);
+  }, 2000);
+
   it("does not raise an unhandled rejection when nobody awaits followerJoined", async () => {
     const onUnhandled = vi.fn();
     process.on("unhandledRejection", onUnhandled);
@@ -231,6 +248,46 @@ describe("startLoopbackRelay", () => {
       process.off("unhandledRejection", onUnhandled);
     }
     expect(onUnhandled).not.toHaveBeenCalled();
+  });
+
+  it("rejects a pending followerJoined on close", async () => {
+    const relay = await startRelay();
+    await joinMaster(relay);
+    await relay.close();
+    await expect(relay.followerJoined).rejects.toThrow("The loopback relay closed before NVDA connected");
+  });
+
+  it("records one normalised entry per follower speak message until cancel", async () => {
+    const relay = await startRelay();
+    const master = await joinMaster(relay);
+    const follower = await joinFollower(relay);
+    await follower.next();
+    await master.next();
+
+    follower.send({ type: "speak", sequence: ["stale"] });
+    follower.send({ type: "cancel" });
+    follower.send({ type: "speak", sequence: ["  heading  ", { type: "pitch" }, "   ", "level   1"] });
+    follower.send({ type: "speak", sequence: ["Smoke button", "button"] });
+    follower.send({ type: "speak", sequence: [" ", 5] });
+    master.send({ type: "speak", sequence: ["from master"] });
+    for (let i = 0; i < 5; i++) await master.next();
+    await follower.next();
+
+    expect(relay.takeSpeech()).toEqual(["heading, level 1", "Smoke button, button"]);
+    expect(relay.takeSpeech()).toEqual([]);
+  });
+
+  it("clearSpeech drops recorded speech", async () => {
+    const relay = await startRelay();
+    const master = await joinMaster(relay);
+    const follower = await joinFollower(relay);
+    await follower.next();
+    await master.next();
+
+    follower.send({ type: "speak", sequence: ["Smoke button"] });
+    await master.next();
+    relay.clearSpeech();
+    expect(relay.takeSpeech()).toEqual([]);
   });
 
   it("closes the connection on invalid JSON", async () => {
@@ -246,6 +303,21 @@ describe("startLoopbackRelay", () => {
     client.socket.write("x".repeat(1024 * 1024 + 1));
     await client.closed;
   });
+
+  it("destroys a TLS connection whose handshake finishes during close()", async () => {
+    const relay = await startRelay();
+    const raw = netConnect({ host: "127.0.0.1", port: relay.address().port });
+    raw.on("error", () => undefined);
+    await once(raw, "connect");
+    // Let Node accept the TCP socket; a backlog connection would just be reset by server.close().
+    await delay(SILENCE_MS);
+    const closing = relay.close();
+    const socket = connect({ socket: raw, rejectUnauthorized: false });
+    sockets.push(socket);
+    socket.on("error", () => undefined);
+    await new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    await closing;
+  }, 2000);
 });
 
 describe("nvdaLoopbackSettings", () => {

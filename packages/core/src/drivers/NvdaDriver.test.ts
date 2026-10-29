@@ -1,0 +1,200 @@
+import type { Page } from "playwright";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  nvdaStart: vi.fn<() => Promise<void>>(),
+  nvdaPerform: vi.fn<(command: unknown, options?: unknown) => Promise<void>>(),
+  nvdaPress: vi.fn<(key: string) => Promise<void>>(),
+  relayClose: vi.fn(() => Promise.resolve()),
+  followerJoined: vi.fn<() => Promise<void>>(() => Promise.reject(new Error("NVDA did not connect"))),
+  speech: [] as string[],
+}));
+
+vi.mock("@guidepup/guidepup", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@guidepup/guidepup")>();
+  return {
+    ...actual,
+    nvda: {
+      version: "0.0.0-2026.2",
+      keyboardCommands: actual.nvda.keyboardCommands,
+      start: mocks.nvdaStart,
+      stop: () => Promise.resolve(),
+      perform: mocks.nvdaPerform,
+      press: mocks.nvdaPress,
+    },
+  };
+});
+
+vi.mock("node:child_process", () => ({
+  // tasklist reports no nvda.exe; nvda.exe --quit succeeds.
+  execFile: (_file: string, _args: string[], ...rest: unknown[]) => {
+    const callback = rest.at(-1) as (error: null, result: { stdout: string; stderr: string }) => void;
+    callback(null, { stdout: "", stderr: "" });
+  },
+}));
+
+vi.mock("../nvda/loopbackRelay.js", () => ({
+  loadNvdaRelayCert: () => ({ certPem: "", keyPem: "", fingerprint: "" }),
+  nvdaExecutablePath: () => "nvda.exe",
+  nvdaLoopbackSettings: () => ({}),
+  startLoopbackRelay: () =>
+    Promise.resolve({
+      followerJoined: mocks.followerJoined(),
+      close: mocks.relayClose,
+      takeSpeech: () => mocks.speech.splice(0),
+      clearSpeech: () => {
+        mocks.speech.length = 0;
+      },
+    }),
+}));
+
+afterEach(() => {
+  vi.resetModules();
+  vi.clearAllMocks();
+  mocks.speech.length = 0;
+});
+
+describe("assertKnownKey", () => {
+  it.each(["constructor", "toString", "Control+constructor", "NotAKey"])("rejects %s", async (key) => {
+    const { assertKnownKey } = await import("./NvdaDriver.js");
+    expect(() => assertKnownKey(key)).toThrow(/^Unknown key/);
+  });
+
+  it.each(["Shift+Tab", "Control+Home", "Tab", "Shift+1"])("accepts %s", async (key) => {
+    const { assertKnownKey } = await import("./NvdaDriver.js");
+    expect(() => assertKnownKey(key)).not.toThrow();
+  });
+});
+
+describe("focusTitleMarker", () => {
+  it("uses letters and spaces only and differs between calls", async () => {
+    const { focusTitleMarker } = await import("./NvdaDriver.js");
+    const markers = Array.from({ length: 5 }, () => focusTitleMarker());
+    for (const marker of markers) expect(marker).toMatch(/^[A-Za-z ]+$/);
+    expect(new Set(markers).size).toBeGreaterThan(1);
+  });
+});
+
+describe.runIf(process.platform === "win32")("NvdaDriver.start one-shot guard", () => {
+  it("refuses any later start while guidepup's start never settled", async () => {
+    mocks.nvdaStart.mockReturnValue(new Promise<void>(() => undefined));
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+
+    await expect(new NvdaDriver().start()).rejects.toThrow("NVDA did not connect");
+    await expect(new NvdaDriver().start()).rejects.toThrow(
+      "A previous NVDA start never completed; restart the process.",
+    );
+    expect(mocks.nvdaStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a second driver while the first is still starting", async () => {
+    let resolveStart!: () => void;
+    mocks.nvdaStart.mockReturnValue(new Promise<void>((resolve) => (resolveStart = resolve)));
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+
+    const first = new NvdaDriver().start();
+    await expect(new NvdaDriver().start()).rejects.toThrow("A previous NVDA start never completed");
+    resolveStart();
+    await expect(first).rejects.toThrow("NVDA did not connect");
+  });
+
+  it("allows a new start once guidepup's start has settled", async () => {
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+
+    await expect(new NvdaDriver().start()).rejects.toThrow("NVDA did not connect");
+    await expect(new NvdaDriver().start()).rejects.toThrow("NVDA did not connect");
+    expect(mocks.nvdaStart).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () => {
+  // NVDA reports another window first, then ours, i.e. the marker title set by the first evaluate().
+  async function startedDriver(options: { findsWindow: boolean; restoreFails?: boolean; url?: string }) {
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    mocks.followerJoined.mockResolvedValueOnce(undefined);
+    const { nvda } = await import("@guidepup/guidepup");
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+    let marker = "";
+    let probes = 0;
+    mocks.nvdaPerform.mockImplementation((command) => {
+      if (command === nvda.keyboardCommands.reportTitle) {
+        probes++;
+        mocks.speech.push(options.findsWindow && probes > 1 ? `${marker} - Chromium` : "Other window");
+      }
+      return Promise.resolve();
+    });
+    mocks.nvdaPress.mockImplementation(() => {
+      mocks.speech.push("Fixture start");
+      return Promise.resolve();
+    });
+    const evaluate = vi.fn((_fn: unknown, arg: unknown) => {
+      if (typeof arg === "string") {
+        marker = arg;
+        return Promise.resolve({ hadTitle: false, text: "" });
+      }
+      return options.restoreFails ? Promise.reject(new Error("page closed")) : Promise.resolve(undefined);
+    });
+    const page = { bringToFront: () => Promise.resolve(), url: () => options.url ?? "about:blank", evaluate };
+    const driver = new NvdaDriver();
+    await driver.start();
+    return { driver, evaluate, page: page as unknown as Page };
+  }
+
+  it("keeps reportTitle probes out of spokenLog()", async () => {
+    const { driver, page } = await startedDriver({ findsWindow: true });
+    await driver.focusWebContent(page);
+    expect(await driver.spokenLog()).toEqual(["Fixture start"]);
+    await driver.stop();
+  });
+
+  it("restores the title once more after a successful focus", async () => {
+    const { driver, evaluate, page } = await startedDriver({ findsWindow: true });
+    await driver.focusWebContent(page);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(evaluate.mock.calls[1]?.[1]).toEqual({ hadTitle: false, text: "" });
+    await driver.stop();
+  });
+
+  it("tries MAX_FOCUS_ATTEMPTS times even when every title is the same", async () => {
+    const { driver, page } = await startedDriver({ findsWindow: false });
+    await expect(driver.focusWebContent(page)).rejects.toThrow(/after 30 attempts/);
+    const { nvda } = await import("@guidepup/guidepup");
+    const probes = mocks.nvdaPerform.mock.calls.filter(([command]) => command === nvda.keyboardCommands.reportTitle);
+    expect(probes).toHaveLength(30);
+    await driver.stop();
+  });
+
+  it("keeps query and fragment of http(s) URLs out of the focus error", async () => {
+    const { driver, page } = await startedDriver({ findsWindow: false, url: "https://x.test/p?token=secret#frag" });
+    const error = (await driver.focusWebContent(page).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain("https://x.test/p ");
+    expect(error.message).not.toMatch(/secret|frag|token/);
+    await driver.stop();
+  });
+
+  it("reports only the scheme of data: URLs in the focus error", async () => {
+    const { driver, page } = await startedDriver({ findsWindow: false, url: "data:text/html,<p>secret</p>" });
+    const error = (await driver.focusWebContent(page).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain("for data: after");
+    expect(error.message).not.toMatch(/secret|text\/html/);
+    await driver.stop();
+  });
+
+  it("throws an AggregateError when focusing and restoring both fail", async () => {
+    const { driver, page } = await startedDriver({ findsWindow: false, restoreFails: true });
+    const error: unknown = await driver.focusWebContent(page).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors.map((e: Error) => e.message)).toEqual([
+      expect.stringMatching(/could not focus/),
+      "page closed",
+    ]);
+    await driver.stop();
+  });
+
+  it("throws the restore error when focusing succeeded", async () => {
+    const { driver, page } = await startedDriver({ findsWindow: true, restoreFails: true });
+    await expect(driver.focusWebContent(page)).rejects.toThrow(/^page closed$/);
+    await driver.stop();
+  });
+});

@@ -9,5 +9,7 @@ export default defineConfig({
   },
   test: {
     include: ["packages/*/src/**/*.test.ts"],
+    // NVDA tests take over the keyboard and screen; run them with `npm run test:nvda`.
+    exclude: ["**/node_modules/**", "**/*.nvda.test.ts"],
   },
 });
