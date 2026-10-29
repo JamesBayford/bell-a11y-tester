@@ -1,0 +1,11 @@
+export const VERSION = "0.1.0";
+export * from "./ax/buildExpectations.js";
+export * from "./ax/selector.js";
+export * from "./ax/snippet.js";
+export * from "./nvda/loopbackRelay.js";
+export * from "./rules/rules.js";
+export * from "./speech/matchExpectation.js";
+export * from "./speech/nvdaVocab.en.js";
+export * from "./speech/parseNvda.js";
+export * from "./standards/wcag21.js";
+export * from "./types.js";

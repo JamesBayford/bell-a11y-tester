@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+reports/
+.auth/
+*.storageState.json
+history/
+.env*

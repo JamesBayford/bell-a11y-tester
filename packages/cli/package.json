@@ -1,0 +1,12 @@
+{
+  "name": "@bell-a11y/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "bell-a11y": "dist/index.js"
+  },
+  "dependencies": {
+    "@bell-a11y/core": "*"
+  }
+}

@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { CHECK_IDS, OUTCOMES, SEVERITIES } from "../types.js";
+import { isWcag21AA } from "../standards/wcag21.js";
+import { RULES, getRule } from "./rules.js";
+
+describe("RULES registry", () => {
+  it("has 47 rules: 18 fail, 20 advisory, 9 needs-review", () => {
+    expect(RULES).toHaveLength(47);
+    expect(RULES.filter((r) => r.outcome === "fail")).toHaveLength(18);
+    expect(RULES.filter((r) => r.outcome === "advisory")).toHaveLength(20);
+    expect(RULES.filter((r) => r.outcome === "needs-review")).toHaveLength(9);
+  });
+
+  it("has unique kebab-case ids", () => {
+    const ids = RULES.map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) expect(id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+  });
+
+  it("only cites SCs from the WCAG 2.1 A/AA catalog", () => {
+    for (const r of RULES) for (const sc of r.wcag) expect(isWcag21AA(sc), `${r.id} -> ${sc}`).toBe(true);
+  });
+
+  it("requires at least one SC for fail and needs-review rules", () => {
+    for (const r of RULES.filter((x) => x.outcome !== "advisory")) expect(r.wcag.length, r.id).toBeGreaterThan(0);
+  });
+
+  it("uses valid checkId, outcome and severity with non-empty title and fix", () => {
+    for (const r of RULES) {
+      expect(CHECK_IDS).toContain(r.checkId);
+      expect(OUTCOMES).toContain(r.outcome);
+      expect(SEVERITIES).toContain(r.severity);
+      expect(r.title.trim(), r.id).not.toBe("");
+      expect(r.fix.trim(), r.id).not.toBe("");
+    }
+  });
+});
+
+describe("getRule", () => {
+  it("returns a known rule", () => {
+    expect(getRule("keyboard-trap").wcag).toEqual(["2.1.2"]);
+  });
+
+  it("throws listing the unknown id", () => {
+    expect(() => getRule("no-such-rule")).toThrow(/no-such-rule/);
+  });
+});
