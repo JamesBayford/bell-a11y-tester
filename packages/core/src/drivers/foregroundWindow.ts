@@ -7,14 +7,21 @@ const execFileAsync = promisify(execFile);
 export const FOREGROUND_TITLE_ENV = "BELL_A11Y_FOREGROUND_TITLE";
 export const FOREGROUND_TIMEOUT_MS = 10_000;
 
-export type PlaceResult = "behind" | "already-foreground" | "not-found" | "multiple" | "unsafe-foreground";
+export type PlaceResult =
+  | "behind"
+  | "top-after-null"
+  | "top-after-topmost"
+  | "already-foreground"
+  | "not-found"
+  | "multiple";
 
 // Exit 0 means "behind"; other unlisted codes are failures.
 const EXIT_RESULTS = new Map<number, PlaceResult>([
   [2, "not-found"],
   [3, "multiple"],
   [10, "already-foreground"],
-  [11, "unsafe-foreground"],
+  [11, "top-after-null"],
+  [12, "top-after-topmost"],
 ]);
 
 const SCRIPT = `$ErrorActionPreference = 'Stop'
@@ -36,6 +43,12 @@ public static class BellA11yForeground {
   const uint SWP_NOSIZE = 0x0001;
   const uint SWP_NOMOVE = 0x0002;
   const uint SWP_NOACTIVATE = 0x0010;
+  static readonly IntPtr HWND_TOP = IntPtr.Zero;
+
+  // HWND_TOP raises within the non-topmost band, so unlike a topmost anchor it never makes our window topmost.
+  static bool RaiseToTop(IntPtr hWnd) {
+    return SetWindowPos(hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
 
   public static int Run(string prefix) {
     if (String.IsNullOrEmpty(prefix)) return 2;
@@ -54,8 +67,8 @@ public static class BellA11yForeground {
     if (count > 1) return 3;
     IntPtr foreground = GetForegroundWindow();
     if (foreground == found) return 10;
-    // insertAfter = null means HWND_TOP and a topmost anchor would make our window topmost.
-    if (foreground == IntPtr.Zero || (GetWindowLong(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) return 11;
+    if (foreground == IntPtr.Zero) return RaiseToTop(found) ? 11 : 4;
+    if ((GetWindowLong(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) return RaiseToTop(found) ? 12 : 4;
     // NVDA ignores foreground changes made by other processes, so only reorder; NVDA's own Alt+Escape activates it.
     return SetWindowPos(found, foreground, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) ? 0 : 4;
   }
@@ -64,7 +77,7 @@ public static class BellA11yForeground {
 exit [BellA11yForeground]::Run($env:${FOREGROUND_TITLE_ENV})
 `;
 
-/** Puts the only visible top-level window whose title starts with titlePrefix directly behind the foreground window, without activating it. */
+/** Puts the only visible top-level window whose title starts with titlePrefix directly behind the foreground window (or at the top of the non-topmost band if the foreground is null or topmost), without activating it. */
 export async function placeBehindForeground(titlePrefix: string, timeoutMs = FOREGROUND_TIMEOUT_MS): Promise<PlaceResult> {
   if (titlePrefix === "") throw new Error("placeBehindForeground needs a non-empty title prefix.");
   try {

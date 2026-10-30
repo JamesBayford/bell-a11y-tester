@@ -198,7 +198,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     mocks.foreground.mockImplementation(async () => {
       events.push("place");
       const result = options.foreground ? await options.foreground() : (options.places?.shift() ?? "behind");
-      behind = result === "behind";
+      behind = result === "behind" || result === "top-after-null" || result === "top-after-topmost";
       return result;
     });
     mocks.nvdaPerform.mockImplementation((command) => {
@@ -317,20 +317,31 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     const { driver, events, evaluate, page } = await startedDriver({ foreground: () => Promise.resolve("not-found") });
     const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
     expect(error.message).toMatch(
-      /after 1 probes .*; pressed Alt\+Escape 0 times, window not found 3 times, unsafe foreground 0 times\.$/,
+      /after 1 probes .*; pressed Alt\+Escape 0 times, window not found 3 times, foreground null 0 times, foreground topmost 0 times\.$/,
     );
     expect(events).toEqual(["reportTitle", "place", "place", "place"]);
     expect(evaluate).toHaveBeenCalledTimes(2);
     await driver.stop();
   });
 
-  it("retries an unsafe foreground like not-found without pressing Alt+Escape for it", async () => {
-    const { driver, events, page } = await startedDriver({ places: ["unsafe-foreground", "not-found", "behind"] });
-    await underFakeClock(() => driver.focusWebContent(page));
+  it.each(["top-after-null", "top-after-topmost"] as const)(
+    "after %s presses Alt+Escape exactly once, then confirms",
+    async (placed) => {
+      const { driver, events, page } = await startedDriver({ places: [placed] });
+      await driver.focusWebContent(page);
+      expect(events).toEqual(["reportTitle", "place", "press:Alt+Escape", "reportTitle", "exitFocusMode", "press:Control+Home"]);
+      expect(altEscapes(events)).toBe(1);
+      await driver.stop();
+    },
+  );
+
+  it("accepts a top-after result on the re-place after switching away from our own window", async () => {
+    const { driver, events, page } = await startedDriver({ places: ["already-foreground", "top-after-topmost"] });
+    await driver.focusWebContent(page);
     expect(events).toEqual([
       "reportTitle",
       "place",
-      "place",
+      "press:Alt+Escape",
       "place",
       "press:Alt+Escape",
       "reportTitle",
@@ -340,11 +351,16 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.stop();
   });
 
-  it("gives up after 3 unsafe-foreground results and reports counts only", async () => {
-    const { driver, events, page } = await startedDriver({ foreground: () => Promise.resolve("unsafe-foreground") });
+  it.each([
+    ["top-after-null", "foreground null 3 times, foreground topmost 0 times"],
+    ["top-after-topmost", "foreground null 0 times, foreground topmost 3 times"],
+  ] as const)("keeps the 3-attempt cap when every place returns %s and reports separate counts", async (placed, counts) => {
+    const { driver, events, page } = await startedDriver({ altEscapeWorks: false, foreground: () => Promise.resolve(placed) });
     const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
-    expect(error.message).toMatch(/pressed Alt\+Escape 0 times, window not found 0 times, unsafe foreground 3 times\.$/);
-    expect(events).toEqual(["reportTitle", "place", "place", "place"]);
+    expect(mocks.foreground).toHaveBeenCalledTimes(3);
+    expect(altEscapes(events)).toBe(3);
+    expect(error.message).toMatch(new RegExp(`pressed Alt\\+Escape 3 times, window not found 0 times, ${counts}\\.$`));
+    expect(events).not.toContain("exitFocusMode");
     await driver.stop();
   });
 
@@ -414,7 +430,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     expect(events).toEqual(["reportTitle", ...attempt, ...attempt, ...attempt]);
     expect(altEscapes(events)).toBe(6);
     expect(error.message).toMatch(
-      /after 10 probes .*; pressed Alt\+Escape 6 times, window not found 0 times, unsafe foreground 0 times\.$/,
+      /after 10 probes .*; pressed Alt\+Escape 6 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
     );
     expect(events).not.toContain("exitFocusMode");
     expect(events).not.toContain("press:Control+Home");
@@ -454,7 +470,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.focusWebContent(page);
     expect(error).toHaveBeenCalledTimes(1);
     expect(error.mock.calls[0]?.[0]).toMatch(
-      /focused after 2 probes in \d+s \(probes: empty=0, marker=1, ourBrowserOtherTitle=0, otherWindow=1\); pressed Alt\+Escape 1 times, window not found 0 times, unsafe foreground 0 times$/,
+      /focused after 2 probes in \d+s \(probes: empty=0, marker=1, ourBrowserOtherTitle=0, otherWindow=1\); pressed Alt\+Escape 1 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times$/,
     );
     expect(error.mock.calls[0]?.[0]).not.toMatch(/Other window|Bell Tester|Chrome/);
     error.mockRestore();
@@ -613,7 +629,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     mocks.foreground.mockImplementation(() => {
       events.push("place");
       const result = options.places?.shift() ?? "behind";
-      behind = result === "behind";
+      behind = result === "behind" || result === "top-after-null" || result === "top-after-topmost";
       return Promise.resolve(result);
     });
     mocks.nvdaPerform.mockImplementation((command) => {
@@ -703,6 +719,18 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     await driver.stop();
   });
 
+  it.each(["top-after-null", "top-after-topmost"] as const)(
+    "after %s brings the browser back with exactly one Alt+Escape",
+    async (placed) => {
+      const { driver, events, recovery } = await startedDriver({ places: [placed] });
+      await driver.waitForFocus(FOCUS_MARKER, recovery);
+      expect(events.slice(2)).toEqual(["reportTitle", "place", "press:Alt+Escape", "reportTitle", "refocus", "reportCurrentFocus"]);
+      expect(pressedKeys()).toEqual(["Alt+Escape"]);
+      expect(recovery.refocus).toHaveBeenCalledTimes(1);
+      await driver.stop();
+    },
+  );
+
   it("recovers at most once and reports counts only, mentioning the recovery", async () => {
     const { driver, recovery } = await startedDriver({ stolenAgainAfterRefocus: true });
     const error = (await driver.waitForFocus(FOCUS_MARKER, recovery).catch((e: unknown) => e)) as Error;
@@ -710,7 +738,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     expect(recovery.refocus).toHaveBeenCalledTimes(1);
     expect(pressedKeys()).toEqual(["Alt+Escape"]);
     expect(error.message).toMatch(
-      /after 21 probes in \d+s \(probes: empty=0, marker=0, ourBrowserOtherTitle=0, otherWindow=21\); recovery attempted once: browser window confirmed, pressed Alt\+Escape 1 times, window not found 0 times, unsafe foreground 0 times\.$/,
+      /after 21 probes in \d+s \(probes: empty=0, marker=0, ourBrowserOtherTitle=0, otherWindow=21\); recovery attempted once: browser window confirmed, pressed Alt\+Escape 1 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
     );
     expect(error.message).not.toMatch(/Search|Inbox|Outlook|Fixture|Bell Tester/);
     await driver.stop();
@@ -722,7 +750,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     expect(recovery.refocus).not.toHaveBeenCalled();
     expect(events.filter((e) => e === "reportCurrentFocus")).toHaveLength(1);
     expect(error.message).toMatch(
-      /after 1 probes .*; recovery attempted once: browser window not confirmed, pressed Alt\+Escape 3 times, window not found 0 times, unsafe foreground 0 times\.$/,
+      /after 1 probes .*; recovery attempted once: browser window not confirmed, pressed Alt\+Escape 3 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
     );
     expect(error.message).not.toMatch(/Search|Inbox|Outlook/);
     await driver.stop();

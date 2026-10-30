@@ -11,7 +11,7 @@ import {
 } from "../nvda/loopbackRelay.js";
 import { uniqueMarker } from "../util/marker.js";
 import { redactUrl } from "../util/redactUrl.js";
-import { FOREGROUND_TIMEOUT_MS, placeBehindForeground } from "./foregroundWindow.js";
+import { FOREGROUND_TIMEOUT_MS, placeBehindForeground, type PlaceResult } from "./foregroundWindow.js";
 import type { FocusRecovery, NavKind, ScreenReaderDriver } from "./ScreenReaderDriver.js";
 
 const execFileAsync = promisify(execFile);
@@ -102,15 +102,31 @@ interface WindowConfirmation {
   classes: ProbeClass[];
   presses: number;
   notFound: number;
-  unsafeForeground: number;
+  foregroundNull: number;
+  foregroundTopmost: number;
 }
 
-function switchSummary({ presses, notFound, unsafeForeground }: WindowConfirmation): string {
-  return `pressed Alt+Escape ${presses} times, window not found ${notFound} times, unsafe foreground ${unsafeForeground} times`;
+const noConfirmation = (): WindowConfirmation => ({
+  confirmed: false,
+  classes: [],
+  presses: 0,
+  notFound: 0,
+  foregroundNull: 0,
+  foregroundTopmost: 0,
+});
+
+function switchSummary({ presses, notFound, foregroundNull, foregroundTopmost }: WindowConfirmation): string {
+  return (
+    `pressed Alt+Escape ${presses} times, window not found ${notFound} times, ` +
+    `foreground null ${foregroundNull} times, foreground topmost ${foregroundTopmost} times`
+  );
 }
+
+const isReordered = (placed: PlaceResult) =>
+  placed === "behind" || placed === "top-after-null" || placed === "top-after-topmost";
 
 async function foregroundAndConfirm(relay: LoopbackRelay, marker: string, deadline: number): Promise<WindowConfirmation> {
-  const result: WindowConfirmation = { confirmed: false, classes: [], presses: 0, notFound: 0, unsafeForeground: 0 };
+  const result = noConfirmation();
   const probe = async () => {
     // Probes bypass #run so they never reach spokenLog(); "initial" skips the 1s silence wait.
     relay.clearSpeech();
@@ -124,7 +140,8 @@ async function foregroundAndConfirm(relay: LoopbackRelay, marker: string, deadli
     const placed = await placeBehindForeground(marker, timeoutMs);
     if (placed === "multiple") throw new Error("More than one visible window has the test browser's marker title.");
     if (placed === "not-found") result.notFound++;
-    if (placed === "unsafe-foreground") result.unsafeForeground++;
+    if (placed === "top-after-null") result.foregroundNull++;
+    if (placed === "top-after-topmost") result.foregroundTopmost++;
     return placed;
   };
   // NVDA only follows foreground switches caused by its own key presses.
@@ -136,15 +153,15 @@ async function foregroundAndConfirm(relay: LoopbackRelay, marker: string, deadli
   if (await probe()) return result;
   for (let attempt = 1; attempt <= MAX_FOREGROUND_ATTEMPTS && Date.now() < deadline; attempt++) {
     const placed = await place();
-    if (placed === "not-found" || placed === "unsafe-foreground") {
+    if (placed === "not-found") {
       await sleep(Math.min(NOT_FOUND_RETRY_MS * attempt, Math.max(0, deadline - Date.now())));
       continue;
     }
     if (placed === "already-foreground") {
       // Alt+Escape on our own window would send it to the bottom, so switch away first and come back.
       await altEscape();
-      if (Date.now() < deadline && (await place()) === "behind" && Date.now() < deadline) await altEscape();
-    } else if (placed === "behind") await altEscape();
+      if (Date.now() < deadline && isReordered(await place()) && Date.now() < deadline) await altEscape();
+    } else if (isReordered(placed)) await altEscape();
     for (let i = 0; i < PROBES_PER_SWITCH; i++) {
       if (i > 0) {
         if (Date.now() >= deadline) break;
@@ -376,7 +393,7 @@ export class NvdaDriver implements ScreenReaderDriver {
   }
 
   async #bringBrowserBack(relay: LoopbackRelay, page: Page): Promise<WindowConfirmation> {
-    let result: WindowConfirmation = { confirmed: false, classes: [], presses: 0, notFound: 0, unsafeForeground: 0 };
+    let result = noConfirmation();
     await page.bringToFront();
     await withMarkerTitle(page, async (windowMarker) => {
       result = await foregroundAndConfirm(relay, windowMarker, Date.now() + this.#focusTimeoutMs);

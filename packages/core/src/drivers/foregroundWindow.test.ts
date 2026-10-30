@@ -48,18 +48,25 @@ describe("placeBehindForeground", () => {
     expect(script).not.toMatch(/SetForegroundWindow|SendInput|ShowWindow|SW_MINIMIZE|keybd_event/);
   });
 
-  it("never calls SetWindowPos with a null or topmost foreground window", async () => {
+  it("raises to HWND_TOP without activating when the foreground is null or topmost, never using a topmost anchor", async () => {
     exitWith(0);
     const { placeBehindForeground } = await import("./foregroundWindow.js");
     await placeBehindForeground(MARKER);
     const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
-    const guard =
-      "if (foreground == IntPtr.Zero || (GetWindowLong(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) return 11;";
-    expect(script).toContain(guard);
+    const nullCase = "if (foreground == IntPtr.Zero) return RaiseToTop(found) ? 11 : 4;";
+    const topmostCase = "if ((GetWindowLong(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) return RaiseToTop(found) ? 12 : 4;";
+    expect(script).toContain("static readonly IntPtr HWND_TOP = IntPtr.Zero;");
+    expect(script).toContain("return SetWindowPos(hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);");
+    expect(script).toContain(nullCase);
+    expect(script).toContain(topmostCase);
     expect(script).toContain("const int GWL_EXSTYLE = -20;");
     expect(script).toContain("const int WS_EX_TOPMOST = 0x00000008;");
-    expect(script.indexOf(guard)).toBeLessThan(script.indexOf("return SetWindowPos("));
-    expect(script.split("SetWindowPos(")).toHaveLength(3);
+    expect(script.indexOf(nullCase)).toBeLessThan(script.indexOf("return SetWindowPos(found, foreground"));
+    expect(script.indexOf(topmostCase)).toBeLessThan(script.indexOf("return SetWindowPos(found, foreground"));
+    expect(script).not.toMatch(/HWND_TOPMOST|HWND_NOTOPMOST|\(IntPtr\)\s*\(?-|new IntPtr\(\s*-/);
+    // Declaration, the HWND_TOP call, and the behind-foreground call.
+    expect(script.split("SetWindowPos(")).toHaveLength(4);
+    expect(script.split("SWP_NOACTIVATE)")).toHaveLength(3);
   });
 
   it("uses the default helper timeout unless given one", async () => {
@@ -83,7 +90,8 @@ describe("placeBehindForeground", () => {
     [2, "not-found"],
     [3, "multiple"],
     [10, "already-foreground"],
-    [11, "unsafe-foreground"],
+    [11, "top-after-null"],
+    [12, "top-after-topmost"],
   ])("maps exit code %i to %s", async (code, expected) => {
     exitWith(code);
     const { placeBehindForeground } = await import("./foregroundWindow.js");
