@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tab order visual fixture</title>
+  <style>
+    body { margin: 0; padding: 60px 16px 16px; font: 16px/1.4 sans-serif; }
+    #top { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #fff; }
+    .bare, .bare:focus { outline: none; }
+    .shadow { outline: none; }
+    .shadow:focus-visible { box-shadow: 0 0 0 3px #00549a; }
+    #reorder { display: flex; flex-direction: column; width: 300px; }
+    #columns { display: flex; gap: 40px; }
+    #columns > div { width: 200px; }
+    #columns a { display: block; }
+  </style>
+</head>
+<body>
+  <!-- Pinned: ignored by the visual order comparison. -->
+  <header id="top"><button id="pinned-btn" type="button">Menu</button></header>
+  <main>
+    <h1>Focus visibility and order</h1>
+    <!-- focus-not-visible: the :focus rule only removes the outline. -->
+    <p><button id="bare" class="bare" type="button">Bare</button></p>
+    <p><button id="shadow-ring" class="shadow" type="button">Shadow ring</button></p>
+    <p><button id="default-ring" type="button">Default</button></p>
+
+    <!-- focus-order-visual-mismatch: #order-early renders above #order-late but comes after it. -->
+    <div id="reorder">
+      <button id="order-late" type="button" style="order: 2">Shown second</button>
+      <button id="order-early" type="button" style="order: 1">Shown first</button>
+    </div>
+
+    <!-- Not a mismatch: Tab moves from the bottom of the left column to the top of the right one. -->
+    <div id="columns">
+      <div><a id="left-top" href="#left-top">Left top</a><a id="left-bottom" href="#left-bottom">Left bottom</a></div>
+      <div><a id="right-top" href="#right-top">Right top</a></div>
+    </div>
+
+    <!-- focus-order-visual-mismatch (positive tabindex). Never visited: Tab starts from a later point. -->
+    <p><button id="jump" type="button" tabindex="2">Jump ahead</button></p>
+
+    <!-- interactive-not-focusable -->
+    <div id="click-div" onclick="void 0" style="cursor: pointer">Open offer</div>
+    <p><span id="fake-role" role="button">Fake button</span></p>
+
+    <!-- Not flagged: each has a keyboard route or is not available. -->
+    <div id="card" style="cursor: pointer"><h2>Card</h2><a id="card-link" href="#card-link">Card link</a></div>
+    <div role="tablist" aria-label="Billing">
+      <div role="tab" id="tab-monthly" tabindex="0" aria-selected="true">Monthly</div>
+      <div role="tab" id="tab-yearly" tabindex="-1" aria-selected="false">Yearly</div>
+    </div>
+    <p><label for="agree" style="cursor: pointer">I agree</label> <input type="checkbox" id="agree"></p>
+    <p><button id="unavailable" type="button" disabled onclick="void 0">Unavailable</button></p>
+    <div aria-hidden="true"><div id="hidden-click" onclick="void 0" style="cursor: pointer">Hidden</div></div>
+  </main>
+</body>
+</html>

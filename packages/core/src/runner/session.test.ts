@@ -371,11 +371,12 @@ describe("Session", () => {
   });
 
   it("focusState reports start, the expectation selector, and scope containment", async () => {
-    const start = { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false };
+    const start = { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false, pinned: false };
     await withSession(opts({ scope: "#tile" }), async (s) => {
       expect(await s.focusState()).toEqual(start);
       await s.enterScope();
       expect(await s.focusState()).toEqual(start);
+      await s.captureFocusBaseline();
 
       await s.page.focus("#tile button");
       const state = await s.focusState();
@@ -391,6 +392,10 @@ describe("Session", () => {
         inModal: false,
         compound: false,
         hasTabindexAttr: false,
+        rect: { x: expect.any(Number), y: expect.any(Number), width: expect.any(Number), height: expect.any(Number) },
+        pinned: false,
+        // Whether a programmatic focus() shows the UA ring is up to Chromium's :focus-visible heuristics.
+        indicator: expect.stringMatching(/^(visible|none)$/),
       });
 
       await s.page.focus("#outside");
@@ -478,6 +483,292 @@ describe("Session", () => {
       expect(await s.focusState()).toMatchObject({ selector: "#m", inModal: true });
       await s.page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).showModal());
       expect(await s.focusState()).toMatchObject({ selector: "#n", inModal: true });
+    });
+  });
+
+  it("focusState reports the document rect, pinned ancestors and the focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.evaluate(() => {
+        document.body.insertAdjacentHTML(
+          "beforeend",
+          "<style>.plain { outline: none; } #rule:focus { background: yellow; } #only-outline:focus { outline: none; }</style>" +
+            '<div id="abs" tabindex="0" class="plain" style="position:absolute;left:30px;top:1500px;width:100px;height:20px">A</div>' +
+            '<div style="position:sticky;top:0"><button id="stuck">S</button></div>' +
+            '<div id="host" style="position:fixed;bottom:0"></div>' +
+            '<button id="rule" class="plain">R</button><button id="only-outline" class="plain">O</button>' +
+            '<button id="shadowed" class="plain" style="box-shadow:0 0 0 2px blue">B</button>' +
+            '<div id="zero" tabindex="0" class="plain" style="width:0;height:0;overflow:hidden"></div>' +
+            '<div aria-hidden="true"><button id="ghost" class="plain">G</button></div>',
+        );
+        document.getElementById("host")?.attachShadow({ mode: "open" }).append(Object.assign(document.createElement("button"), { id: "deep" }));
+      });
+      await s.captureFocusBaseline();
+      const at = async (id: string) => {
+        await s.page.focus(`#${id}`);
+        return s.focusState();
+      };
+
+      expect(await at("abs")).toMatchObject({ rect: { x: 30, y: 1500, width: 100, height: 20 }, pinned: false, indicator: "none" });
+      expect(await s.page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      expect(await at("stuck")).toMatchObject({ pinned: true });
+      await s.page.evaluate(() => document.getElementById("host")?.shadowRoot?.getElementById("deep")?.focus());
+      expect(await s.focusState()).toMatchObject({ selector: "#deep", pinned: true });
+      expect(await at("rule")).toMatchObject({ indicator: "visible" });
+      expect(await at("only-outline")).toMatchObject({ indicator: "none" });
+      // The same shadow at rest and on focus shows nothing new.
+      expect(await at("shadowed")).toMatchObject({ indicator: "none" });
+      expect(await at("zero")).toMatchObject({ rect: { width: 0, height: 0 }, indicator: "unknown" });
+      expect((await at("ghost")).indicator).toBeUndefined();
+    });
+  });
+
+  const onFocus = (add: string, remove: string) =>
+    "<script>var t = document.getElementById('t');" +
+    ` t.addEventListener('focus', function () { t.${add}; }); t.addEventListener('blur', function () { t.${remove}; });</script>`;
+  const BTN = '<button id="t" class="btn">Go</button>';
+
+  it.each<[string, string, "visible" | "none" | "unknown"]>([
+    ["the UA focus ring", BTN, "visible"],
+    [
+      "a polyfill .focus-visible class",
+      `<style>.btn { outline: none; } .btn.focus-visible { background: #ff0; }</style>${BTN}` +
+        onFocus("classList.add('focus-visible')", "classList.remove('focus-visible')"),
+      "visible",
+    ],
+    [
+      "a [data-focus-visible-added] attribute",
+      `<style>.btn { outline: none; } .btn[data-focus-visible-added] { background: #ff0; }</style>${BTN}` +
+        onFocus("setAttribute('data-focus-visible-added', '')", "removeAttribute('data-focus-visible-added')"),
+      "visible",
+    ],
+    [
+      "a sibling label::before shadow",
+      '<style>.custom { outline: none; } label::before { content: ""; } .custom:focus ~ label::before { box-shadow: 0 0 0 3px blue; }</style>' +
+        '<input type="checkbox" id="t" class="custom"><label for="t">Agree</label>',
+      "visible",
+    ],
+    ["native CSS nesting", `<style>.btn { outline: none; &:focus-visible { background: #ff0; } }</style>${BTN}`, "visible"],
+    [
+      "a ::after border",
+      `<style>.btn { outline: none; } .btn::after { content: ""; } .btn:focus::after { border-bottom: 3px solid; }</style>${BTN}`,
+      "visible",
+    ],
+    [
+      "a parent :focus-within background",
+      `<style>.btn { outline: none; } .wrap:focus-within { background: #ff0; }</style><div class="wrap">${BTN}</div>`,
+      "visible",
+    ],
+    ["a selector list that keeps the colour", '<style>a, a:focus { color: inherit; outline: none; }</style><a id="t" href="#x">Link</a>', "none"],
+    ["only a cursor change", `<style>button:focus { cursor: pointer; outline: none; }</style>${BTN}`, "none"],
+    ["a transparent outline", `<style>button:focus { outline: 2px solid transparent; }</style>${BTN}`, "none"],
+    [
+      "a transparent zero shadow",
+      `<style>button { outline: none; } button:focus { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0); }</style>${BTN}`,
+      "none",
+    ],
+    ["an unchanged resting card shadow", `<style>button { outline: none; box-shadow: 0 2px 4px #0003; }</style>${BTN}`, "none"],
+    [
+      "a visually hidden (sr-only) input",
+      '<input id="t" aria-label="S" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);outline:none">',
+      "unknown",
+    ],
+    [
+      "a delayed transition with no difference yet",
+      `<style>button { outline: none; transition: background-color 0.5s 2s; } button:focus { background-color: red; }</style>${BTN}`,
+      "unknown",
+    ],
+    ["a declared transition with no focus change", `<style>button { outline: none; transition: background-color 0.2s; }</style>${BTN}`, "none"],
+    [
+      "a Bootstrap .visually-hidden-focusable skip link",
+      "<style>a { outline: none; } .visually-hidden-focusable:not(:focus):not(:focus-within) { position: absolute; width: 1px;" +
+        " height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }</style>" +
+        '<a id="t" class="visually-hidden-focusable" href="#main">Skip to main content</a>',
+      "visible",
+    ],
+    [
+      "a skip link moved from left:-9999px to left:0",
+      '<style>a { outline: none; } .skip { position: absolute; top: 0; left: -9999px; } .skip:focus { left: 0; }</style><a id="t" class="skip" href="#main">Skip</a>',
+      "visible",
+    ],
+    [
+      "a skip link moved from top:-40px to top:0",
+      '<style>a { outline: none; } .skip { position: absolute; left: 0; top: -40px; } .skip:focus { top: 0; }</style><a id="t" class="skip" href="#main">Skip</a>',
+      "visible",
+    ],
+    [
+      "a transparent toggle input with a sibling .slider shadow",
+      "<style>.switch { position: relative; display: inline-block; width: 60px; height: 30px; }" +
+        " .switch input { position: absolute; inset: 0; margin: 0; opacity: 0; outline: none; }" +
+        " .slider { display: block; width: 60px; height: 30px; background: #ccc; } input:focus + .slider { box-shadow: 0 0 0 3px blue; }</style>" +
+        '<label class="switch"><input id="t" type="checkbox" aria-label="Wifi"><span class="slider"></span></label>',
+      "visible",
+    ],
+    [
+      "a transparent toggle input with no indicator anywhere",
+      "<style>.switch { position: relative; display: inline-block; width: 60px; height: 30px; }" +
+        " .switch input { position: absolute; inset: 0; margin: 0; opacity: 0; outline: none; }" +
+        " .slider { display: block; width: 60px; height: 30px; background: #ccc; }</style>" +
+        '<label class="switch"><input id="t" type="checkbox" aria-label="Wifi"><span class="slider"></span></label>',
+      "unknown",
+    ],
+    ["a scale on focus", `<style>button { outline: none; } button:focus { scale: 1.1; }</style>${BTN}`, "visible"],
+    [
+      "a background-size underline without a transition",
+      "<style>a { outline: none; background-image: linear-gradient(currentColor, currentColor); background-repeat: no-repeat;" +
+        ' background-position: 0 100%; background-size: 0 2px; } a:focus { background-size: 100% 2px; }</style><a id="t" href="#x">Link</a>',
+      "visible",
+    ],
+    [
+      "a parent ::after underline from :focus-within",
+      '<style>.btn { outline: none; } .root::after { content: ""; display: block; } .root:focus-within::after { border-bottom: 2px solid; }</style>' +
+        `<div class="root">${BTN}</div>`,
+      "visible",
+    ],
+    [
+      "a descendant underline",
+      "<style>.card { outline: none; } .card:focus .title { text-decoration: underline; }</style>" +
+        '<div id="t" class="card" tabindex="0"><h3 class="title">Title</h3><p>Body</p></div>',
+      "visible",
+    ],
+  ])("focus indicator for %s", async (_, html, expected) => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(`<!doctype html><html lang="en"><body>${html}</body></html>`);
+      await s.captureFocusBaseline();
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: expected });
+    });
+  });
+
+  it("an element added after captureFocusBaseline has an unknown focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent('<!doctype html><html lang="en"><body><div id="slot"></div></body></html>');
+      await s.captureFocusBaseline();
+      await s.page.evaluate(() => document.getElementById("slot")?.insertAdjacentHTML("beforeend", '<button id="t">Late</button>'));
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "unknown" });
+    });
+  });
+
+  it("no difference while the pointer hovers the element is an unknown focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        `<!doctype html><html lang="en"><body><style>button:hover, button:focus { background: yellow; outline: none; }</style>${BTN}</body></html>`,
+      );
+      await s.page.hover("#t");
+      await s.captureFocusBaseline();
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "unknown" });
+    });
+  });
+
+  it("a pointer resting over an ancestor wrapper does not hide a missing focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        `<!doctype html><html lang="en"><body><style>button { outline: none; }</style><main id="m" style="padding:40px">${BTN}</main></body></html>`,
+      );
+      await s.page.mouse.move(20, 20);
+      expect(await s.page.evaluate(() => document.getElementById("m")?.matches(":hover"))).toBe(true);
+      await s.captureFocusBaseline();
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "none" });
+    });
+  });
+
+  it("a pointer that moved onto an ancestor :hover style after the baseline is an unknown focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        '<!doctype html><html lang="en"><body><style>button { outline: none; } .card:hover { box-shadow: 0 0 0 3px red; }</style>' +
+          `<div id="card" class="card" style="margin-top:200px;padding:40px">${BTN}</div></body></html>`,
+      );
+      await s.page.mouse.move(600, 20);
+      expect(await s.page.evaluate(() => document.getElementById("card")?.matches(":hover"))).toBe(false);
+      await s.captureFocusBaseline();
+      await s.page.mouse.move(20, 230);
+      expect(await s.page.evaluate(() => document.getElementById("card")?.matches(":hover"))).toBe(true);
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "unknown" });
+    });
+  });
+
+  it("a block inserted above the element after captureFocusBaseline does not read as a focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        `<!doctype html><html lang="en"><body><style>button { outline: none; }</style><div id="wrap">${BTN}</div></body></html>`,
+      );
+      await s.captureFocusBaseline();
+      await s.page.evaluate(() => document.getElementById("wrap")?.insertAdjacentHTML("beforebegin", '<div style="height:300px"></div>'));
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "none" });
+    });
+  });
+
+  it("an element in an overflow box scrolled after captureFocusBaseline does not read as a focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        '<!doctype html><html lang="en"><body><style>button { outline: none; }</style>' +
+          `<div id="box" style="height:100px;overflow:auto"><div style="height:400px"></div>${BTN}</div></body></html>`,
+      );
+      await s.captureFocusBaseline();
+      await s.page.evaluate(() => {
+        const box = document.getElementById("box");
+        if (box) box.scrollTop = 200;
+      });
+      await s.page.keyboard.press("Tab");
+      expect(await s.page.evaluate(() => document.getElementById("box")?.scrollTop)).toBeGreaterThan(0);
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "none" });
+    });
+  });
+
+  it("captureFocusBaseline after enterScope records a direct child of body despite the focused sentinel", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(`<!doctype html><html lang="en"><body>${BTN}</body></html>`);
+      await s.enterScope();
+      await s.captureFocusBaseline();
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "visible" });
+    });
+  });
+
+  it("an element moved to a new parent after captureFocusBaseline has an unknown focus indicator", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(`<!doctype html><html lang="en"><body><div id="a">${BTN}</div><div id="b"></div></body></html>`);
+      await s.captureFocusBaseline();
+      await s.page.evaluate(() => {
+        const t = document.getElementById("t");
+        if (t) document.getElementById("b")?.append(t);
+      });
+      await s.page.focus("#t");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "unknown" });
+    });
+  });
+
+  it("captureFocusBaseline records at most 3000 elements", async () => {
+    await withSession(opts(), async (s) => {
+      const buttons = Array.from({ length: 3005 }, (_, i) => `<button id="b${i}">B</button>`).join("");
+      await s.page.setContent(`<!doctype html><html lang="en"><body>${buttons}</body></html>`);
+      await s.captureFocusBaseline();
+      await s.page.focus("#b2999");
+      expect((await s.focusState()).indicator).toMatch(/^(visible|none)$/);
+      await s.page.focus("#b3000");
+      expect((await s.focusState()).indicator).toBe("unknown");
+    });
+  });
+
+  it("focusState(prevId) re-measures the earlier stop, and omits prevRect once it is gone", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        '<!doctype html><html lang="en"><body style="margin:0"><div id="gap" style="height:0"></div>' +
+          '<button id="a" style="display:block;height:20px">A</button><button id="b" style="display:block">B</button></body></html>',
+      );
+      await s.page.focus("#a");
+      const a = await s.focusState();
+      expect(a.rect).toMatchObject({ y: 0, height: 20 });
+      await s.page.evaluate(() => document.getElementById("gap")?.setAttribute("style", "height:300px"));
+      await s.page.focus("#b");
+      expect((await s.focusState(a.id)).prevRect).toMatchObject({ y: 300, height: 20 });
+      expect((await s.focusState()).prevRect).toBeUndefined();
+      await s.page.evaluate(() => document.getElementById("a")?.remove());
+      expect((await s.focusState(a.id)).prevRect).toBeUndefined();
     });
   });
 });

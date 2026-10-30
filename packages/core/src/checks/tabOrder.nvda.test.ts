@@ -7,6 +7,7 @@ import { runTabOrderCheck } from "./tabOrder.js";
 const GOOD = new URL("../../test-fixtures/taborder-good.html", import.meta.url).href;
 const BAD = new URL("../../test-fixtures/taborder-bad.html", import.meta.url).href;
 const MODAL = new URL("../../test-fixtures/taborder-modal.html", import.meta.url).href;
+const VISUAL = new URL("../../test-fixtures/taborder-visual.html", import.meta.url).href;
 const nvdaHarness = useNvdaHarness();
 
 async function run(url: string): Promise<{ result: CheckResult; detail: string }> {
@@ -43,5 +44,17 @@ describe("runTabOrderCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocus
     expect(result.status, detail).toBe("completed");
     expect(ruleIds(result), detail).toEqual([]);
     expect(result.transcript.at(-1)?.action, detail).toBe("Focus contained in modal dialog; Escape released it");
+  });
+
+  it("visual page: focus visibility, visual order and unreachable clickables", async () => {
+    const { result, detail } = await run(VISUAL);
+    expect(result.status, detail).toBe("completed");
+    expect(result.issues.map((i) => `${i.ruleId} ${i.element?.selector ?? ""}`).sort(), detail).toEqual([
+      "focus-not-visible #bare",
+      "focus-order-visual-mismatch #jump",
+      "focus-order-visual-mismatch #order-early",
+      "interactive-not-focusable #click-div",
+      "interactive-not-focusable #fake-role",
+    ]);
   });
 });

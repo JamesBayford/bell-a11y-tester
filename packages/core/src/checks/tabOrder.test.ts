@@ -3,15 +3,33 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page } from "playwright";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildExpectations } from "../ax/buildExpectations.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { withSession } from "../runner/session.js";
 import type { CheckResult } from "../types.js";
 import { runTabOrderCheck, type TabOrderOptions } from "./tabOrder.js";
 
+const scanFailures = vi.hoisted(() => ({ fail: false }));
+
+vi.mock("./focusScans.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./focusScans.js")>();
+  const failable =
+    <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    async (...args: A) => {
+      if (scanFailures.fail) throw new Error("scan broke\n    at secret stack");
+      return fn(...args);
+    };
+  return {
+    ...real,
+    findPositiveTabindex: failable(real.findPositiveTabindex),
+    findUnfocusableClickables: failable(real.findUnfocusableClickables),
+  };
+});
+
 const GOOD = new URL("../../test-fixtures/taborder-good.html", import.meta.url).href;
 const BAD = new URL("../../test-fixtures/taborder-bad.html", import.meta.url).href;
+const VISUAL = new URL("../../test-fixtures/taborder-visual.html", import.meta.url).href;
 
 type Script = (tab: number) => string[];
 
@@ -85,6 +103,8 @@ async function run(
 
 const ruleIds = (result: CheckResult) => result.issues.map((i) => i.ruleId).sort();
 const issueFor = (result: CheckResult, ruleId: string) => result.issues.find((i) => i.ruleId === ruleId);
+const issuesFor = (result: CheckResult, ruleId: string) => result.issues.filter((i) => i.ruleId === ruleId);
+const flagged = (result: CheckResult) => result.issues.map((i) => `${i.ruleId} ${i.element?.selector ?? ""}`).sort();
 
 let tmp: string;
 let pages = 0;
@@ -99,6 +119,9 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await rm(tmp, { recursive: true, force: true });
+});
+afterEach(() => {
+  scanFailures.fail = false;
 });
 
 describe("runTabOrderCheck", () => {
@@ -461,5 +484,273 @@ describe("runTabOrderCheck", () => {
     const second = (await run(BAD, scripted(BAD_SPEECH))).result.issues.map((i) => i.fingerprint);
     expect(second).toEqual(first);
     expect(new Set(first).size).toBe(first.length);
+  });
+});
+
+describe("runTabOrderCheck focus visibility, visual order and unreachable clickables", () => {
+  it("visual fixture: exactly the expected elements are flagged", async () => {
+    const { result } = await run(VISUAL, scripted([]));
+    expect(result.status).toBe("completed");
+    expect(flagged(result)).toEqual([
+      "focus-not-visible #bare",
+      "focus-order-visual-mismatch #jump",
+      "focus-order-visual-mismatch #order-early",
+      "interactive-not-focusable #click-div",
+      "interactive-not-focusable #fake-role",
+    ]);
+    const stops = result.transcript.filter((s) => s.action === "Tab" && s.element !== undefined).map((s) => s.element?.selector);
+    expect(stops).toEqual([
+      "#pinned-btn",
+      "#bare",
+      "#shadow-ring",
+      "#default-ring",
+      "#order-late",
+      "#order-early",
+      "#left-top",
+      "#left-bottom",
+      "#right-top",
+      "#card-link",
+      "#tab-monthly",
+      "#agree",
+    ]);
+
+    expect(issueFor(result, "focus-not-visible")).toMatchObject({
+      outcome: "fail",
+      severity: "serious",
+      wcag: ["2.4.7"],
+      message: "Tab stop 2 has no visible focus indicator.",
+      expected: "a visible focus outline or style change",
+      actual: "no outline, shadow or other style change when focused",
+      transcriptRefs: [1],
+    });
+    expect(result.transcript[1]?.result).toBe("fail");
+
+    const [walk, positive] = ["#order-early", "#jump"].map((sel) =>
+      issuesFor(result, "focus-order-visual-mismatch").find((i) => i.element?.selector === sel),
+    );
+    expect(walk).toMatchObject({
+      outcome: "needs-review",
+      message: "Tab stop 6 appears above the previous stop in the same column.",
+      transcriptRefs: [5],
+    });
+    expect(walk?.stepsToReproduce.at(-1)).toBe("Focus moves up from #order-late to #order-early");
+    expect(positive).toMatchObject({
+      message: 'Element has tabindex="2", which moves it ahead of the normal Tab order.',
+      transcriptRefs: [],
+    });
+    expect(positive?.element?.html).toContain("Jump ahead");
+
+    const [div, span] = issuesFor(result, "interactive-not-focusable");
+    expect(div).toMatchObject({
+      outcome: "needs-review",
+      severity: "serious",
+      message: "This element looks clickable but cannot be reached with Tab.",
+      expected: "reachable with Tab and operable with Enter/Space",
+      actual: "onclick attribute, pointer cursor; not in the Tab order",
+      transcriptRefs: [],
+    });
+    expect(span?.actual).toBe('role "button"; not in the Tab order');
+  });
+
+  it("one stop can have several findings: no name and no visible focus", async () => {
+    const url = await page('<button id="x" style="outline:none"></button><a id="y" href="#y">Y</a>');
+    const { result } = await run(url, scripted([["button"], ["Y, link"]]));
+    expect(ruleIds(result)).toEqual(["focus-no-name", "focus-not-visible"]);
+    expect(result.issues.map((i) => [i.element?.selector, i.transcriptRefs])).toEqual([
+      ["#x", [0]],
+      ["#x", [0]],
+    ]);
+    expect(result.transcript[0]?.result).toBe("fail");
+  });
+
+  it("style changes from :focus-visible, :focus, :focus-within ancestors, @media and shadow roots count; outline-only changes do not", async () => {
+    const url = await page(
+      "<style>button { outline: none; display: block; } #a:focus { background: yellow; } .wrap:focus-within { border: 2px solid; }" +
+        " @media screen { #c:focus-visible { color: red; } } #d:focus { outline: none; }</style>" +
+        '<button id="a">A</button><div class="wrap"><button id="b">B</button></div><button id="c">C</button>' +
+        '<button id="d">D</button><div id="host"></div><button id="f" style="outline: 2px solid transparent">F</button>' +
+        "<script>var root = document.getElementById('host').attachShadow({ mode: 'open' });" +
+        " var sheet = new CSSStyleSheet(); sheet.replaceSync('button { outline: none } button:focus { text-decoration: underline }');" +
+        " root.adoptedStyleSheets = [sheet]; root.innerHTML = '<button id=\"e\">E</button>';</script>",
+    );
+    const { result } = await run(url, scripted([]));
+    expect(flagged(result)).toEqual(["focus-not-visible #d", "focus-not-visible #f"]);
+  });
+
+  it.each([
+    [
+      "a visually hidden (sr-only) input",
+      '<input id="x" aria-label="Search" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);outline:none">',
+    ],
+    ["a zero-size element", '<div id="x" tabindex="0" role="button" aria-label="Zero" style="width:0;height:0;overflow:hidden;outline:none"></div>'],
+    [
+      "a pending transition",
+      '<style>#x { outline: none; transition: background-color 0.5s 5s; } #x:focus { background-color: yellow; }</style><button id="x">X</button>',
+    ],
+  ])("no evidence but %s is an unknown indicator, reported as an info step and not focus-not-visible", async (_, html) => {
+    const { result } = await run(await page(html), scripted([]));
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+    // One stop on #x, Tab leaves the page, then the info step.
+    expect(result.transcript.map((s) => [s.action, s.result])).toEqual([
+      ["Tab", expect.any(String)],
+      ["Tab", "info"],
+      ["Focus visibility could not be determined for 1 stop (needs manual review)", "info"],
+    ]);
+  });
+
+  it("counts unknown focus indicators once per element in a single info step without selectors or page text", async () => {
+    const url = await page(
+      '<input id="sr" aria-label="Secret label" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">' +
+        '<style>#fade { outline: none; transition: color 0.5s 5s; } #fade:focus { color: red; }</style>' +
+        '<button id="fade">Fade</button><a id="ok" href="#ok">OK</a>',
+    );
+    const { result } = await run(url, scripted([]));
+    expect(result.issues).toEqual([]);
+    const info = result.transcript.filter((s) => s.action.startsWith("Focus visibility"));
+    expect(info).toEqual([
+      expect.objectContaining({ action: "Focus visibility could not be determined for 2 stops (needs manual review)", spoken: "", result: "info" }),
+    ]);
+    expect(info[0]?.element).toBeUndefined();
+  });
+
+  it("a page with no unknown indicators has no focus visibility info step", async () => {
+    const { result } = await run(GOOD, scripted(GOOD_SPEECH));
+    expect(result.transcript.some((s) => s.action.startsWith("Focus visibility"))).toBe(false);
+  });
+
+  it("hidden and compound stops are never focus-not-visible", async () => {
+    const url = await page(
+      '<style>* { outline: none; }</style><div aria-hidden="true"><a id="h" href="#h">H</a></div>' +
+        '<iframe title="F" srcdoc="<a href=\'#1\'>1</a>"></iframe>',
+    );
+    const { result } = await run(url, scripted([]));
+    expect(ruleIds(result)).toEqual(["focus-hidden-element"]);
+  });
+
+  it("a later stop above the previous one is flagged only in the same column, and pinned stops are ignored", async () => {
+    const url = await page(
+      '<div style="position:fixed;bottom:0"><a id="pin" href="#pin">Pinned</a></div>' +
+        '<div style="display:flex;gap:40px"><div style="width:200px"><a id="l1" href="#l1" style="display:block">L1</a>' +
+        '<a id="l2" href="#l2" style="display:block">L2</a></div>' +
+        '<div style="width:200px"><a id="r1" href="#r1" style="display:block">R1</a></div></div>',
+    );
+    const { result } = await run(url, scripted([]));
+    expect(result.issues).toEqual([]);
+  });
+
+  const shiftPage = (onFocusC: string) =>
+    page(
+      '<div id="banner" style="height:200px">Banner</div><a id="p" href="#p" style="display:block">P</a>' +
+        '<a id="c" href="#c" style="display:block">C</a>' +
+        `<script>document.getElementById('c').addEventListener('focus', function () { ${onFocusC} });</script>`,
+    );
+
+  it("re-measures the previous stop, so a layout shift between stops is not a visual order mismatch", async () => {
+    const { result } = await run(await shiftPage("document.getElementById('banner').style.height = '0px';"), scripted([]));
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+  });
+
+  it("skips the visual order comparison when the previous stop was removed", async () => {
+    const { result } = await run(
+      await shiftPage("document.getElementById('banner').remove(); document.getElementById('p').remove();"),
+      scripted([]),
+    );
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+  });
+
+  const hosts = (count: number, column: string, tabindex: number) =>
+    page(
+      `<div style="display:flex;flex-direction:${column};width:200px">` +
+        Array.from({ length: count }, (_, i) => `<div id="h${i}"></div>`).join("") +
+        "</div><script>document.querySelectorAll('[id^=h]').forEach(function (h) {" +
+        ` h.attachShadow({ mode: 'open' }).innerHTML = '<button id="cta" tabindex="${tabindex}">Go</button>'; });</script>`,
+    );
+
+  it("reports focus-order-visual-mismatch once per selector from the walk", async () => {
+    const { result } = await run(await hosts(3, "column-reverse", 0), scripted([]));
+    expect(issuesFor(result, "focus-order-visual-mismatch")).toHaveLength(1);
+    const fingerprints = result.issues.map((i) => i.fingerprint);
+    expect(new Set(fingerprints).size).toBe(fingerprints.length);
+  });
+
+  it("reports focus-order-visual-mismatch once per selector from the positive tabindex scan", async () => {
+    const { result } = await run(await hosts(2, "column", 2), scripted([]));
+    expect(issuesFor(result, "focus-order-visual-mismatch")).toHaveLength(1);
+    const fingerprints = result.issues.map((i) => i.fingerprint);
+    expect(new Set(fingerprints).size).toBe(fingerprints.length);
+  });
+
+  it("a positive tabindex element the walk also flags is reported once", async () => {
+    const url = await page(
+      '<button id="jump" tabindex="2" style="display:block">Jump</button><a id="a" href="#a" style="display:block">A</a>' +
+        "<script>document.getElementById('a').addEventListener('keydown', function (e) {" +
+        " if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.getElementById('jump').focus(); } });</script>",
+    );
+    const { result } = await run(url, scripted([]));
+    expect(issuesFor(result, "focus-order-visual-mismatch").map((i) => i.element?.selector)).toEqual(["#jump"]);
+  });
+
+  it("caps visual order findings at 10", async () => {
+    const buttons = Array.from({ length: 13 }, (_, i) => `<button id="b${i}">B${i}</button>`).join("");
+    const url = await page(`<div style="display:flex;flex-direction:column-reverse;width:200px">${buttons}</div>`);
+    const { result } = await run(url, scripted([]));
+    expect(issuesFor(result, "focus-order-visual-mismatch").map((i) => i.element?.selector)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `#b${i + 1}`),
+    );
+  });
+
+  it("caps positive tabindex findings at 10 and skips hidden or zero tabindex elements", async () => {
+    const positives = Array.from({ length: 12 }, (_, i) => `<button id="p${i}" tabindex="${i + 1}">P${i}</button>`).join("");
+    const url = await page(
+      `<a id="first" href="#first">First</a>${positives}` +
+        '<button tabindex="0">Zero</button><button tabindex="3" style="display:none">Gone</button>' +
+        '<div aria-hidden="true"><button tabindex="4">Hidden</button></div>',
+    );
+    const { result } = await run(url, scripted([]));
+    expect(issuesFor(result, "focus-order-visual-mismatch").map((i) => i.element?.selector)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `#p${i}`),
+    );
+  });
+
+  it("caps unreachable clickable findings at 20", async () => {
+    const spans = Array.from({ length: 25 }, (_, i) => `<span id="s${i}" role="button">S${i}</span>`).join(" ");
+    const { result } = await run(await page(spans), scripted([]));
+    expect(issuesFor(result, "interactive-not-focusable")).toHaveLength(20);
+  });
+
+  it("options of a listbox with aria-activedescendant are not flagged, but the unreachable listbox is", async () => {
+    const url = await page(
+      '<div id="lb" role="listbox" aria-label="Plans" aria-activedescendant="o1"><div role="option" id="o1" style="cursor:pointer">One</div>' +
+        '<div role="option" id="o2">Two</div></div>',
+    );
+    const { result } = await run(url, scripted([]));
+    expect(flagged(result)).toEqual(["interactive-not-focusable #lb"]);
+  });
+
+  it("clickables inside a focusable ancestor or an opacity: 0 slide are not flagged", async () => {
+    const url = await page(
+      '<a id="l" href="#l"><span id="inner" onclick="void 0">Inner</span></a>' +
+        '<div style="opacity:0"><span id="slide" role="button">Slide</span></div>' +
+        '<span id="lone" onclick="void 0">Lone</span>',
+    );
+    const { result } = await run(url, scripted([]));
+    expect(flagged(result)).toEqual(["interactive-not-focusable #lone"]);
+  });
+
+  it("a failing scan adds an info step with the first error line and the walk still completes", async () => {
+    scanFailures.fail = true;
+    const url = await page('<a id="a" href="#a">A</a><span role="button">Fake</span><button tabindex="2">P</button>');
+    const { result } = await run(url, scripted([["A, link"]]));
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+    expect(result.transcript.map((s) => [s.action, s.result])).toEqual([
+      ["Could not scan for positive tabindex values: scan broke", "info"],
+      ["Could not scan for clickable elements that Tab cannot reach: scan broke", "info"],
+      ["Tab", "pass"],
+      ["Tab", "info"],
+    ]);
   });
 });

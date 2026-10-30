@@ -43,6 +43,19 @@ export interface FocusState {
   /** Element with its own internal Tab stops (iframe, media controls, date/time inputs, ...). */
   compound: boolean;
   hasTabindexAttr: boolean;
+  /** Document coordinates; omitted when atStart. */
+  rect?: { x: number; y: number; width: number; height: number };
+  /** The element or a composed ancestor is position: fixed or sticky. */
+  pinned: boolean;
+  /**
+   * Style difference from captureFocusBaseline; omitted when atStart, hidden or compound.
+   * "unknown": visually hidden or transparent, not in the baseline, moved to a new parent, a compared element's hover
+   * state changed, or no difference while a transition or animation is pending or running or the pointer hovers a
+   * compared element.
+   */
+  indicator?: "visible" | "none" | "unknown";
+  /** Current document rect of the element named by focusState(prevId), if it is still rendered with a size. */
+  prevRect?: { x: number; y: number; width: number; height: number };
 }
 
 export interface Session {
@@ -54,8 +67,10 @@ export interface Session {
   enterScope(): Promise<void>;
   /** True when the element matched by selector is the scope or inside it (always true without a scope). */
   inScope(selector: string): Promise<boolean>;
-  /** The deep (shadow-piercing) focused element. */
-  focusState(): Promise<FocusState>;
+  /** Records the resting look of focusable elements in scope; call before focus moves so focusState can report the indicator. */
+  captureFocusBaseline(): Promise<void>;
+  /** The deep (shadow-piercing) focused element; prevId is an earlier FocusState id to re-measure. */
+  focusState(prevId?: number): Promise<FocusState>;
 }
 
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
@@ -77,27 +92,246 @@ const COMPOUND_SELECTOR = [
   "audio[controls]",
   ...["date", "time", "datetime-local", "month", "week"].map((t) => `input[type="${t}" i]`),
 ].join(", ");
+// Computed properties compared between the resting snapshot and the focused state.
+const VISUAL_PROPS = [
+  "outline-style",
+  "outline-width",
+  "outline-color",
+  "outline-offset",
+  "box-shadow",
+  "background-color",
+  "background-image",
+  "color",
+  ...["top", "right", "bottom", "left"].flatMap((side) => ["color", "width", "style"].map((p) => `border-${side}-${p}`)),
+  "text-decoration-line",
+  "text-decoration-color",
+  "text-decoration-thickness",
+  "opacity",
+  "filter",
+  "transform",
+  "scale",
+  "translate",
+  "rotate",
+  "text-shadow",
+  "background-size",
+  "background-position",
+  "font-weight",
+  "fill",
+  "stroke",
+];
+const PSEUDO_PROPS = [...VISUAL_PROPS, "content", "display"];
+// Compared on the focused element only, for skip links that move or unclip on focus.
+const LAYOUT_PROPS = ["position", "top", "right", "bottom", "left", "clip", "clip-path", "visibility"];
+const BASELINE_LIMIT = 3000;
+const DESCENDANT_LIMIT = 5;
+// Offset within the composed parent's scrolled content; the root scroller's box already moves with the page.
+const PARENT_OFFSET_SOURCE = `function parentOffset(n, parent) {
+    var box = n.getBoundingClientRect();
+    var pbox = parent.getBoundingClientRect();
+    var root = parent === document.documentElement || parent === document.scrollingElement;
+    return {
+      x: box.left - pbox.left + (root ? 0 : parent.scrollLeft),
+      y: box.top - pbox.top + (root ? 0 : parent.scrollTop),
+      width: box.width,
+      height: box.height
+    };
+  }`;
 
-// Called with (scopeSelector or null, sentinelTag); returns a FocusState.
-const FOCUS_STATE_FN = `function (scopeSel, sentinelTag) {
+// Called with (scopeSelector or null); stores entries for each focusable element in window.__bellA11yFocusBaseline.
+const FOCUS_BASELINE_FN = `function (scopeSel) {
+  var PROPS = ${JSON.stringify(VISUAL_PROPS)};
+  var PSEUDO_PROPS = ${JSON.stringify(PSEUDO_PROPS)};
+  var LAYOUT_PROPS = ${JSON.stringify(LAYOUT_PROPS)};
+  var baseline = (window.__bellA11yFocusBaseline = new WeakMap());
+  // One snapshot per node and pseudo, shared by every entry that compares it.
+  var snapshots = new Map();
+  var active = document.activeElement;
+  // A sentinel left focused by an earlier check would make body and html match :focus-within.
+  if (active && active.localName === ${JSON.stringify(SENTINEL_TAG)}) active.blur();
+  var root = scopeSel === null ? document.documentElement : document.querySelector(scopeSel);
+  var count = 0;
+  function composedParent(n) {
+    return n.parentElement || n.getRootNode().host || null;
+  }
+  ${PARENT_OFFSET_SOURCE}
+  function snapshot(node, pseudo) {
+    var byPseudo = snapshots.get(node);
+    if (!byPseudo) snapshots.set(node, (byPseudo = {}));
+    var key = pseudo || "";
+    if (!byPseudo[key]) {
+      var cs = getComputedStyle(node, pseudo);
+      var props = pseudo === null ? PROPS : PSEUDO_PROPS;
+      byPseudo[key] = {
+        node: node,
+        pseudo: pseudo,
+        hover: pseudo === null ? node.matches(":hover") : null,
+        values: props.map(function (p) { return cs.getPropertyValue(p); })
+      };
+    }
+    return byPseudo[key];
+  }
+  // Light DOM, document order.
+  function firstDescendants(el) {
+    var out = [];
+    var n = el.firstElementChild;
+    while (n && out.length < ${DESCENDANT_LIMIT}) {
+      out.push(n);
+      if (n.firstElementChild) {
+        n = n.firstElementChild;
+        continue;
+      }
+      while (n !== el && !n.nextElementSibling) n = n.parentElement;
+      n = n === el ? null : n.nextElementSibling;
+    }
+    return out;
+  }
+  function record(el) {
+    if (count >= ${BASELINE_LIMIT} || el.tabIndex < 0 || el.matches(":disabled")) return;
+    var parent = composedParent(el);
+    var withPseudos = [el].concat(Array.prototype.slice.call(el.labels || []), [parent, el.previousElementSibling, el.nextElementSibling]).filter(Boolean);
+    var plain = [parent && composedParent(parent)].concat(firstDescendants(el)).filter(Boolean);
+    // Styles recorded while focus is already there would look like the focused state.
+    if (withPseudos.concat(plain).some(function (n) { return n.matches(":focus-within"); })) return;
+    var snaps = [];
+    function add(s) { if (snaps.indexOf(s) === -1) snaps.push(s); }
+    withPseudos.forEach(function (n) { add(snapshot(n, null)); add(snapshot(n, "::before")); add(snapshot(n, "::after")); });
+    plain.forEach(function (n) { add(snapshot(n, null)); });
+    var cs = getComputedStyle(el);
+    baseline.set(el, {
+      parent: parent,
+      layout: LAYOUT_PROPS.map(function (p) { return cs.getPropertyValue(p); }),
+      offset: parent ? parentOffset(el, parent) : null,
+      snaps: snaps
+    });
+    count++;
+  }
+  function walk(node) {
+    var all = node.querySelectorAll("*");
+    for (var i = 0; i < all.length && count < ${BASELINE_LIMIT}; i++) {
+      record(all[i]);
+      if (all[i].shadowRoot) walk(all[i].shadowRoot);
+    }
+  }
+  if (root !== null) {
+    record(root);
+    if (root.shadowRoot) walk(root.shadowRoot);
+    walk(root);
+  }
+}`;
+
+// Called with (scopeSelector or null, sentinelTag, previous stop id or null); returns a FocusState.
+const FOCUS_STATE_FN = `function (scopeSel, sentinelTag, prevId) {
+  var PROPS = ${JSON.stringify(VISUAL_PROPS)};
+  var PSEUDO_PROPS = ${JSON.stringify(PSEUDO_PROPS)};
+  var LAYOUT_PROPS = ${JSON.stringify(LAYOUT_PROPS)};
   var uniqueSelector = (${uniqueSelectorSource});
   var snippet = (${snippetSource});
   var el = document.activeElement;
   while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
   if (!el || el === document.body || el === document.documentElement || el.localName === sentinelTag) {
-    return { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false };
+    return { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false, pinned: false };
   }
   function composedSome(test) {
     for (var n = el; n; n = n.getRootNode().host) if (test(n)) return true;
     return false;
   }
+  function composedParent(n) {
+    return n.parentElement || n.getRootNode().host || null;
+  }
+  ${PARENT_OFFSET_SOURCE}
+  function alpha(color) {
+    if (color === "transparent") return 0;
+    var m = /^rgba\\(.*,\\s*([\\d.]+)\\)$/.exec(color) || /\\/\\s*([\\d.]+%?)\\s*\\)$/.exec(color);
+    return m ? parseFloat(m[1]) : 1;
+  }
+  function visibleOutline(cs) {
+    return cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 && alpha(cs.outlineColor) > 0;
+  }
+  // At least one non-transparent shadow with an offset, blur or spread.
+  function visibleShadow(value) {
+    if (value === "none") return false;
+    return value.split(/,(?![^(]*\\))/).some(function (shadow) {
+      var color = /[a-z-]+\\([^)]*\\)/.exec(shadow);
+      var lengths = (color ? shadow.replace(color[0], "") : shadow).match(/-?[\\d.]+px/g) || [];
+      return (color ? alpha(color[0]) : 1) > 0 && lengths.some(function (l) { return parseFloat(l) !== 0; });
+    });
+  }
+  function focusIndicator(rect, pinned) {
+    function composedAncestor(node) {
+      for (var n = composedParent(el); n; n = composedParent(n)) if (n === node) return true;
+      return false;
+    }
+    // A CSS transition or animation that is pending or running (including in its delay) on the snapshot's node or pseudo.
+    function animating(snap) {
+      var node = snap.node;
+      if (typeof node.getAnimations !== "function") return false;
+      var list = snap.pseudo === null && node !== el ? node.getAnimations() : node.getAnimations({ subtree: true });
+      return list.some(function (a) {
+        if (snap.pseudo !== null && !(a.effect && a.effect.target === node && a.effect.pseudoElement === snap.pseudo)) return false;
+        return (a instanceof CSSTransition || a instanceof CSSAnimation) && (a.pending || a.playState === "running");
+      });
+    }
+    var entry = window.__bellA11yFocusBaseline && window.__bellA11yFocusBaseline.get(el);
+    if (!entry || composedParent(el) !== entry.parent) return "unknown";
+    var cs = getComputedStyle(el);
+    var transparent = typeof el.checkVisibility === "function" && !el.checkVisibility({ checkOpacity: true, visibilityProperty: true });
+    // Visually hidden or transparent: only changes on other nodes can show focus.
+    var hidden = rect.width <= 1 || rect.height <= 1 || cs.clip !== "auto" || cs.clipPath !== "none" || transparent;
+    if (!hidden) {
+      for (var k = 0; k < LAYOUT_PROPS.length; k++) if (cs.getPropertyValue(LAYOUT_PROPS[k]) !== entry.layout[k]) return "visible";
+      // Pinned elements move against their parent when the page scrolls.
+      if (!pinned && entry.offset) {
+        var offset = parentOffset(el, entry.parent);
+        if (["x", "y", "width", "height"].some(function (key) { return Math.abs(offset[key] - entry.offset[key]) > 0.5; })) return "visible";
+      }
+    }
+    var hovered = false;
+    for (var h = 0; h < entry.snaps.length; h++) {
+      var hs = entry.snaps[h];
+      if (hs.pseudo !== null || !hs.node.isConnected) continue;
+      var hoverNow = hs.node.matches(":hover");
+      // Hover styles that came or went since the baseline cannot be told apart from focus styles.
+      if (hoverNow !== hs.hover) return "unknown";
+      // Ancestors match :hover whenever the pointer merely rests over the surrounding layout.
+      if (hoverNow && !composedAncestor(hs.node)) hovered = true;
+    }
+    var moving = false;
+    for (var i = 0; i < entry.snaps.length; i++) {
+      var snap = entry.snaps[i];
+      if (!snap.node.isConnected || (hidden && snap.node === el)) continue;
+      var now = getComputedStyle(snap.node, snap.pseudo);
+      if (!moving && animating(snap)) moving = true;
+      var props = snap.pseudo === null ? PROPS : PSEUDO_PROPS;
+      for (var j = 0; j < props.length; j++) {
+        var prop = props[j];
+        if (now.getPropertyValue(prop) === snap.values[j]) continue;
+        if (prop.indexOf("outline") === 0 ? visibleOutline(now) : prop === "box-shadow" ? visibleShadow(now.boxShadow) : true) {
+          return "visible";
+        }
+      }
+    }
+    // A transition may not have reached the focused value, and a hover style may match it.
+    return hidden || moving || hovered ? "unknown" : "none";
+  }
+  function docRect(n) {
+    var box = n.getBoundingClientRect();
+    return { x: box.left + window.scrollX, y: box.top + window.scrollY, width: box.width, height: box.height };
+  }
   var ids = window.__bellA11yIds || (window.__bellA11yIds = new WeakMap());
+  var elements = window.__bellA11yElements || (window.__bellA11yElements = new Map());
   if (!ids.has(el)) {
     window.__bellA11yNextId = (window.__bellA11yNextId || 0) + 1;
     ids.set(el, window.__bellA11yNextId);
+    elements.set(window.__bellA11yNextId, new WeakRef(el));
   }
   var scope = scopeSel === null ? null : document.querySelector(scopeSel);
-  return {
+  var rect = docRect(el);
+  var pinned = false;
+  for (var p = el; p && !pinned; p = composedParent(p)) {
+    var position = getComputedStyle(p).position;
+    pinned = position === "fixed" || position === "sticky";
+  }
+  var state = {
     id: ids.get(el),
     selector: uniqueSelector(el),
     html: snippet(el),
@@ -107,8 +341,18 @@ const FOCUS_STATE_FN = `function (scopeSel, sentinelTag) {
     hidden: composedSome(function (n) { return n.closest('[aria-hidden="true"], [inert]') !== null; }),
     inModal: composedSome(function (n) { return n.closest('[aria-modal="true" i], dialog:modal') !== null; }),
     compound: el.matches(${JSON.stringify(COMPOUND_SELECTOR)}),
-    hasTabindexAttr: el.hasAttribute("tabindex")
+    hasTabindexAttr: el.hasAttribute("tabindex"),
+    rect: rect,
+    pinned: pinned
   };
+  if (!state.hidden && !state.compound) state.indicator = focusIndicator(rect, pinned);
+  var prevRef = prevId === null ? undefined : elements.get(prevId);
+  var prev = prevRef && prevRef.deref();
+  if (prev && prev.isConnected) {
+    var prevRect = docRect(prev);
+    if (prevRect.width > 0 && prevRect.height > 0) state.prevRect = prevRect;
+  }
+  return state;
 }`;
 
 function validateUrl(raw: string): string {
@@ -268,8 +512,11 @@ function createSession(page: Page, driver: ScreenReaderDriver, scope: string | u
         { sel: selector, scopeSel: scope },
       );
     },
-    async focusState() {
-      const args = JSON.stringify([scope ?? null, SENTINEL_TAG]);
+    async captureFocusBaseline() {
+      await page.evaluate(`(${FOCUS_BASELINE_FN}).apply(null, ${JSON.stringify([scope ?? null])})`);
+    },
+    async focusState(prevId?: number) {
+      const args = JSON.stringify([scope ?? null, SENTINEL_TAG, prevId ?? null]);
       return (await page.evaluate(`(${FOCUS_STATE_FN}).apply(null, ${args})`)) as FocusState;
     },
   };

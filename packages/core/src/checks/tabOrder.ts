@@ -2,6 +2,7 @@ import { buildExpectations, type ElementExpectation } from "../ax/buildExpectati
 import type { FocusState, Session } from "../runner/session.js";
 import { matchExpectation } from "../speech/matchExpectation.js";
 import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js";
+import { findPositiveTabindex, findUnfocusableClickables, WIDGET_ROLES } from "./focusScans.js";
 import { elementRef, makeIssue } from "./issue.js";
 
 export interface TabOrderOptions {
@@ -19,28 +20,14 @@ const HIDDEN_EXPECTED = "not focusable (hidden from screen readers)";
 const LOOP_END = "Tab cycles through a loop; the rest of the page was not reached";
 const MODAL_RELEASED = "Focus contained in modal dialog; Escape released it";
 const ESCAPE_PRESSES = 2;
+const MAX_ORDER_ISSUES = 10;
+const MAX_POSITIVE_TABINDEX = 10;
+const MAX_UNFOCUSABLE = 20;
 // Elements whose Chromium-internal AX roles mapRole drops; a missing expectation there is not a missing role.
 const INTERNAL_TAGS = new Set(["iframe", "frame", "object", "embed", "video", "audio", "canvas"]);
-const WIDGET_ROLES = new Set([
-  "button",
-  "link",
-  "checkbox",
-  "radio",
-  "switch",
-  "textbox",
-  "searchbox",
-  "combobox",
-  "listbox",
-  "option",
-  "menuitem",
-  "menuitemcheckbox",
-  "menuitemradio",
-  "tab",
-  "slider",
-  "spinbutton",
-  "treeitem",
-]);
-// focus-state-not-announced, focus-not-visible, focus-order-visual-mismatch, focus-reverse-mismatch and interactive-not-focusable: 1.7c-2.
+// focus-state-not-announced and focus-reverse-mismatch: 1.7c-2b.
+
+type Rect = NonNullable<FocusState["rect"]>;
 
 interface Finding {
   ruleId: string;
@@ -52,6 +39,8 @@ interface Finding {
   loopSize?: number;
   /** keyboard-trap: Escape was pressed inside a modal and did not release focus. */
   escapeTried?: boolean;
+  /** focus-order-visual-mismatch: selector of the stop focus came from. */
+  previous?: string;
 }
 
 const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : "");
@@ -60,12 +49,21 @@ const expectedText = (e: ElementExpectation) => `${e.role} ${e.name.trim()}`.tri
 const announces = (phrases: string[], e: ElementExpectation) =>
   phrases.some((p) => matchExpectation(p, hasName(e) ? { name: e.name, role: e.role } : { role: e.role }).ok);
 
-function ruleFor(state: FocusState, e: ElementExpectation | undefined): string | undefined {
-  if (state.hidden || e?.hidden) return "focus-hidden-element";
+// Entirely above the previous stop (1px tolerance for touching, sub-pixel boxes) while sharing part of its horizontal range.
+const isAbove = (cur: Rect, prev: Rect) =>
+  cur.y + cur.height <= prev.y + 1 && cur.x < prev.x + prev.width && prev.x < cur.x + cur.width;
+
+function rulesFor(state: FocusState, e: ElementExpectation | undefined): string[] {
+  if (state.hidden || e?.hidden) return ["focus-hidden-element"];
+  const rules: string[] = [];
   // Without a tabindex attribute Chromium made it focusable itself (e.g. a scroll container).
-  if (e === undefined) return state.hasTabindexAttr && !INTERNAL_TAGS.has(state.tagName ?? "") ? "focus-no-role" : undefined;
-  if (WIDGET_ROLES.has(e.role) && !hasName(e)) return "focus-no-name";
-  return undefined;
+  if (e === undefined) {
+    if (state.hasTabindexAttr && !INTERNAL_TAGS.has(state.tagName ?? "")) rules.push("focus-no-role");
+  } else if (WIDGET_ROLES.has(e.role) && !hasName(e)) {
+    rules.push("focus-no-name");
+  }
+  if (state.indicator === "none") rules.push("focus-not-visible");
+  return rules;
 }
 
 function describeFinding(f: Finding): { message: string; expected: string; actual: string; line: string } {
@@ -91,6 +89,20 @@ function describeFinding(f: Finding): { message: string; expected: string; actua
         expected: "an accessible name",
         actual: "no name",
         line: "The control is announced without a name",
+      };
+    case "focus-not-visible":
+      return {
+        message: `${at} has no visible focus indicator.`,
+        expected: "a visible focus outline or style change",
+        actual: "no outline, shadow or other style change when focused",
+        line: "No outline or other style change shows which element has focus",
+      };
+    case "focus-order-visual-mismatch":
+      return {
+        message: `${at} appears above the previous stop in the same column.`,
+        expected: "the next Tab stop below or beside the previous one",
+        actual: "focus moves up the page within the same column",
+        line: `Focus moves up from ${f.previous ?? "the previous stop"} to ${f.element.selector}`,
       };
     default: {
       const escape = f.escapeTried === true ? " or Escape" : "";
@@ -154,9 +166,32 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     }
     note("keyboard-trap", id, { ...finding, escapeTried: state.inModal }, refs);
   };
+  const scanned = async <T>(what: string, find: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      return await find();
+    } catch (error) {
+      const reason = firstLine(error);
+      end(reason === "" ? `Could not scan for ${what}` : `Could not scan for ${what}: ${reason}`);
+      return [];
+    }
+  };
+  const positives = await scanned("positive tabindex values", () => findPositiveTabindex(page, scope, MAX_POSITIVE_TABINDEX));
+  const clickables = await scanned("clickable elements that Tab cannot reach", () =>
+    findUnfocusableClickables(page, scope, MAX_UNFOCUSABLE),
+  );
+  await scanned("resting focus styles", async () => {
+    await session.captureFocusBaseline();
+    return [];
+  });
 
   await session.enterScope();
   let previousId: number | undefined;
+  // Last non-pinned stop with a size, for the visual order comparison.
+  let placed: { id: number; selector: string } | undefined;
+  let orderIssues = 0;
+  // focus-order-visual-mismatch selectors, so the walk and the positive tabindex scan never repeat a fingerprint.
+  const orderSelectors = new Set<string>();
+  const unknownIndicators = new Set<number>();
   let run: number[] = [];
   let compoundRun = 0;
   let leftPage = false;
@@ -168,7 +203,7 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
       break;
     }
     const phrases = await driver.press("Tab");
-    const state = await session.focusState();
+    const state = await session.focusState(placed?.id);
     const spoken = phrases.join(" | ");
     const { id, selector } = state;
     if (state.atStart || !state.inScope || id === undefined || selector === undefined) {
@@ -179,6 +214,7 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     if (state.compound) {
       push({ action: "Tab", spoken, result: "info" });
       previousId = undefined;
+      placed = undefined;
       run = [];
       if (++compoundRun >= MAX_COMPOUND_STOPS) {
         end(`Stopped after ${MAX_COMPOUND_STOPS} Tab stops inside embedded content`);
@@ -220,8 +256,26 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
           ? { action: "Tab", spoken, result: "info" }
           : { action: "Tab", spoken, element, expected: expectedText(e), result: announces(phrases, e) ? "pass" : "fail" },
     );
-    const ruleId = ruleFor(state, e);
-    if (ruleId !== undefined) note(ruleId, id, { element, expectation: e, stop }, [index]);
+    for (const ruleId of rulesFor(state, e)) note(ruleId, id, { element, expectation: e, stop }, [index]);
+    if (state.indicator === "unknown") unknownIndicators.add(id);
+    const { rect } = state;
+    if (!state.pinned && rect !== undefined && rect.width > 0 && rect.height > 0) {
+      // Re-measured now, since layout may have shifted; skipped once that stop is gone (e.g. a submenu closed on focusout).
+      const { prevRect } = state;
+      if (
+        placed !== undefined &&
+        prevRect !== undefined &&
+        placed.id !== id &&
+        !orderSelectors.has(selector) &&
+        isAbove(rect, prevRect) &&
+        orderIssues < MAX_ORDER_ISSUES
+      ) {
+        orderIssues++;
+        orderSelectors.add(selector);
+        note("focus-order-visual-mismatch", id, { element, expectation: e, stop, previous: placed.selector }, [index]);
+      }
+      placed = { id, selector };
+    }
     if (seen === undefined) {
       firstVisit.set(id, { index, order: order.length, finding: { element, expectation: e, stop } });
       order.push(id);
@@ -239,9 +293,13 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     }
     break;
   }
+  if (unknownIndicators.size > 0) {
+    const n = unknownIndicators.size;
+    end(`Focus visibility could not be determined for ${n} ${n === 1 ? "stop" : "stops"} (needs manual review)`);
+  }
 
   const where = scope === undefined ? "the page" : `the section matching "${scope}"`;
-  const issues = [...findings.values()].map((f) => {
+  const walkIssues = [...findings.values()].map((f) => {
     const { message, expected, actual, line } = describeFinding(f);
     return makeIssue(f.ruleId, {
       message,
@@ -260,6 +318,37 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
       transcriptRefs: f.refs,
     });
   });
+  const positiveIssues = positives
+    .filter((p) => {
+      if (orderSelectors.has(p.element.selector)) return false;
+      orderSelectors.add(p.element.selector);
+      return true;
+    })
+    .map((p) =>
+      makeIssue("focus-order-visual-mismatch", {
+        message: `Element has tabindex="${p.tabindex}", which moves it ahead of the normal Tab order.`,
+        element: p.element,
+        expected: 'tabindex="0" or "-1", so Tab follows the page order',
+        actual: `tabindex="${p.tabindex}"`,
+        stepsToReproduce: [
+          "Open the page in Chrome",
+          "Click the address bar, then press Tab until focus enters the page",
+          `Focus reaches ${p.element.selector} before content that comes earlier on the page`,
+        ],
+        transcriptRefs: [],
+      }),
+    );
+  const clickableIssues = clickables.map((c) =>
+    makeIssue("interactive-not-focusable", {
+      message: "This element looks clickable but cannot be reached with Tab.",
+      element: c.element,
+      expected: "reachable with Tab and operable with Enter/Space",
+      actual: `${c.evidence.join(", ")}; not in the Tab order`,
+      stepsToReproduce: ["Open the page in Chrome", `Press Tab through ${where}`, `Focus never reaches ${c.element.selector}`],
+      transcriptRefs: [],
+    }),
+  );
+  const issues = [...walkIssues, ...positiveIssues, ...clickableIssues];
   for (const issue of issues) {
     if (issue.outcome !== "fail") continue;
     for (const ref of issue.transcriptRefs) {
