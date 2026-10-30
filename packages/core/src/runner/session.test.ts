@@ -26,6 +26,26 @@ const TILE_HTML = `<!doctype html><html lang="en"><head><title>Tile</title></hea
 <div id="tile"><h2>Fibe TV tile</h2><p>Text</p><a href="#watch" id="inside">Watch now</a><button>Add</button></div>
 </body></html>`;
 const TWO_HTML = `<!doctype html><html lang="en"><body><div class="x"></div><div class="x"></div></body></html>`;
+// Reading document.title throws while the marker is set, so withMarkerTitle's wait fails at once instead of timing out.
+const TITLE_TRAP_HTML = `<!doctype html><html lang="en"><head><title>Trap</title><script>
+const real = Object.getOwnPropertyDescriptor(Document.prototype, "title");
+Object.defineProperty(document, "title", {
+  configurable: true,
+  get() {
+    const value = real.get.call(this);
+    if (value.startsWith("Bell Tester ")) throw new Error("title trap");
+    return value;
+  },
+  set(value) {
+    real.set.call(this, value);
+  },
+});
+</script></head><body><p>Trap</p></body></html>`;
+// Like TITLE_TRAP_HTML, but the failing wait also breaks getElementsByTagName so the title restore fails too.
+const TITLE_TRAP_NO_RESTORE_HTML = TITLE_TRAP_HTML.replace(
+  'throw new Error("title trap");',
+  'Object.defineProperty(document, "getElementsByTagName", { value: () => { throw new Error("broken page"); } }); throw new Error("title trap");',
+);
 
 class FakeDriver implements ScreenReaderDriver {
   readonly name = "NVDA" as const;
@@ -86,6 +106,8 @@ beforeAll(async () => {
     };
     if (pathname === "/") return send(200, TILE_HTML);
     if (pathname === "/two") return send(200, TWO_HTML);
+    if (pathname === "/title-trap") return send(200, TITLE_TRAP_HTML);
+    if (pathname === "/title-trap-no-restore") return send(200, TITLE_TRAP_NO_RESTORE_HTML);
     if (pathname === "/cookie") {
       const cookie = (req.headers.cookie ?? "").replace(/[<&]/g, "");
       return send(200, `<!doctype html><pre id="cookie">${cookie}</pre>`);
@@ -126,6 +148,14 @@ function opts(overrides: Partial<SessionOptions> = {}): SessionOptions {
 }
 
 const activeId = (page: Page) => page.evaluate(() => document.activeElement?.id ?? null);
+
+const breakTitleRestore = () => {
+  Object.defineProperty(document, "getElementsByTagName", {
+    value: () => {
+      throw new Error("broken page");
+    },
+  });
+};
 
 const sentinelState = (page: Page) =>
   page.evaluate(() => {
@@ -505,6 +535,85 @@ describe("withSession window activation", () => {
   it("is skipped for headless sessions", async () => {
     await withSession(opts(), async () => undefined);
     expect(mocks.activate).not.toHaveBeenCalled();
+  });
+
+  it("continues the session and restores the original title when the marker title wait fails", async () => {
+    const title = await withSession(headed({ url: `${base}/title-trap` }), async (s) => s.page.title());
+    expect(mocks.activate).not.toHaveBeenCalled();
+    expect(log).toEqual(["start", "focusWebContent", "stop", "browserClosed"]);
+    expect(title).toBe("Trap");
+  });
+
+  it("fails the session without leaking the marker when the title cannot be restored", async () => {
+    mocks.activate.mockImplementation(async () => {
+      // Breaks the title restore inside withMarkerTitle.
+      await browsers[0]!.contexts()[0]!.pages()[0]!.evaluate(breakTitleRestore);
+      return "activated";
+    });
+    const error = await withSession(headed(), async () => "ok").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("withSession: could not restore the page title after window activation.");
+    expect(String(error)).not.toContain(mocks.activate.mock.calls[0]![0]);
+    expect(log).toEqual(["browserClosed"]);
+  });
+
+  it("fails the session without leaking the marker when the marker title wait and the restore both fail", async () => {
+    const error = await withSession(headed({ url: `${base}/title-trap-no-restore` }), async () => "ok").catch(
+      (e: unknown) => e,
+    );
+    expect(mocks.activate).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(AggregateError);
+    expect((error as Error).message).toBe("withSession: could not restore the page title after window activation.");
+    expect(String(error)).not.toContain("Bell Tester");
+    expect(log).toEqual(["browserClosed"]);
+  });
+
+  describe("debug output", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("with BELL_A11Y_DEBUG_FOCUS=1 prints the result and attempts but never the marker title", async () => {
+      vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", "1");
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      mocks.activate.mockResolvedValueOnce("not-found").mockResolvedValue("activated");
+      await withSession(headed(), async () => undefined);
+      const lines = error.mock.calls.map((args) => args.join(" "));
+      expect(lines).toEqual(["withSession activateBrowserWindow result=activated attempts=2"]);
+      const marker = mocks.activate.mock.calls[0]![0];
+      expect(lines.join("\n")).not.toContain(marker);
+    });
+
+    it("with BELL_A11Y_DEBUG_FOCUS=1 reports result=error when the marker title wait fails, without the marker", async () => {
+      vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", "1");
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await withSession(headed({ url: `${base}/title-trap` }), async () => undefined);
+      const lines = error.mock.calls.map((args) => args.join(" "));
+      expect(lines).toEqual(["withSession activateBrowserWindow result=error attempts=0"]);
+      expect(lines.join("\n")).not.toContain("Bell Tester");
+    });
+
+    it("with BELL_A11Y_DEBUG_FOCUS=1 reports result=error before failing on an unrestored title, without the marker", async () => {
+      vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", "1");
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      mocks.activate.mockImplementation(async () => {
+        await browsers[0]!.contexts()[0]!.pages()[0]!.evaluate(breakTitleRestore);
+        return "activated";
+      });
+      await expect(withSession(headed(), async () => undefined)).rejects.toThrow(/could not restore the page title/);
+      const lines = error.mock.calls.map((args) => args.join(" "));
+      expect(lines).toEqual(["withSession activateBrowserWindow result=error attempts=1"]);
+      expect(lines.join("\n")).not.toContain(mocks.activate.mock.calls[0]![0]);
+    });
+
+    it("prints nothing when BELL_A11Y_DEBUG_FOCUS is unset", async () => {
+      vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", undefined);
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await withSession(headed(), async () => undefined);
+      expect(mocks.activate).toHaveBeenCalledTimes(1);
+      expect(error).not.toHaveBeenCalled();
+    });
   });
 });
 

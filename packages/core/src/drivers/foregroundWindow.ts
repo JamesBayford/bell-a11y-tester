@@ -127,6 +127,7 @@ public static class BellA11yActivate {
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
   [DllImport("user32.dll")] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
   [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
   // MOUSEINPUT is the largest member, so it sets the size SendInput expects.
@@ -147,6 +148,14 @@ public static class BellA11yActivate {
     SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
   }
 
+  // Shift, Ctrl, Alt, left Win, right Win.
+  static readonly int[] MODIFIER_VKS = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
+
+  static bool AnyModifierHeld() {
+    foreach (int vk in MODIFIER_VKS) if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
+    return false;
+  }
+
   public static int Run(string prefix) {
     if (String.IsNullOrEmpty(prefix)) return 2;
     IntPtr found = IntPtr.Zero;
@@ -163,7 +172,12 @@ public static class BellA11yActivate {
     if (count == 0) return 2;
     if (count > 1) return 3;
     if (IsIconic(found)) ShowWindow(found, SW_RESTORE);
-    TapAlt();
+    // Alt with a held modifier is a shortcut (Alt+Shift switches EN-CA/FR-CA layouts), so skip the tap.
+    if (!AnyModifierHeld()) {
+      TapAlt();
+      // Let the Alt key-up reach the old foreground window, not Chrome (where it opens the menu).
+      Thread.Sleep(50);
+    }
     SetForegroundWindow(found);
     for (int i = 0; i < 20; i++) {
       if (GetForegroundWindow() == found) return 0;

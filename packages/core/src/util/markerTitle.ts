@@ -4,8 +4,11 @@ import { uniqueMarker } from "./marker.js";
 export const MARKER_TITLE_TIMEOUT_MS = 5_000;
 
 // Playwright emulates focus (hasFocus() is always true), so a unique title is what tells our window apart.
-export async function withMarkerTitle(page: Page, action: (marker: string) => Promise<void>): Promise<void> {
-  const marker = uniqueMarker();
+export async function withMarkerTitle(
+  page: Page,
+  action: (marker: string) => Promise<void>,
+  marker = uniqueMarker(),
+): Promise<void> {
   const saved = await page.evaluate((t) => {
     // getElementsByTagName also matches SVG <title>, which document.title ignores.
     const existing = [...document.getElementsByTagName("title")].find((el) => el instanceof HTMLTitleElement);

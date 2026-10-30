@@ -4,7 +4,7 @@ import path from "node:path";
 import { chromium, type BrowserContextOptions, type Page } from "playwright";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
-import { activateWindow } from "../drivers/foregroundWindow.js";
+import { activateWindow, type ActivateResult } from "../drivers/foregroundWindow.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import type { RunMeta } from "../types.js";
 import { uniqueMarker } from "../util/marker.js";
@@ -178,16 +178,38 @@ function countMatches(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
-// Best effort: a screen reader reports the window that is already foreground when it starts.
+// Best effort: only throws if the marker title is left on the page; focusWebContent recovers a missed activation.
 async function activateBrowserWindow(page: Page, headless: boolean): Promise<void> {
   // A headless browser has no OS window.
   if (headless || platform() !== "win32") return;
-  await withMarkerTitle(page, async (marker) => {
-    for (const delay of [0, ...ACTIVATE_RETRY_MS]) {
-      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-      if ((await activateWindow(marker)) !== "not-found") return;
+  let result = "not-found" as ActivateResult | "error";
+  let attempts = 0;
+  const marker = uniqueMarker();
+  try {
+    await withMarkerTitle(
+      page,
+      async (m) => {
+        for (const delay of [0, ...ACTIVATE_RETRY_MS]) {
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+          attempts++;
+          result = await activateWindow(m);
+          if (result !== "not-found") return;
+        }
+      },
+      marker,
+    );
+  } catch {
+    result = "error";
+    // A dead page is surfaced later by focusWebContent.
+    if ((await page.title().catch(() => undefined)) === marker) {
+      throw new Error("withSession: could not restore the page title after window activation.");
     }
-  });
+  } finally {
+    // Never log the marker: it is a window title.
+    if (process.env.BELL_A11Y_DEBUG_FOCUS === "1") {
+      console.error(`withSession activateBrowserWindow result=${result} attempts=${attempts}`);
+    }
+  }
 }
 
 async function assertSingleScope(page: Page, scope: string): Promise<void> {

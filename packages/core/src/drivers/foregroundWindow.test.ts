@@ -165,6 +165,42 @@ describe("activateWindow", () => {
     expect(script).not.toMatch(/HWND_TOPMOST|SetWindowPos|WS_EX_TOPMOST/);
   });
 
+  it("skips the Alt tap while Shift, Ctrl, Alt or either Win key is held, but still sets and verifies the foreground", async () => {
+    exitWith(0);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER);
+    const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
+    expect(script).toContain('[DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);');
+    expect(script).toContain("static readonly int[] MODIFIER_VKS = { 0x10, 0x11, 0x12, 0x5B, 0x5C };");
+    expect(script).toContain("if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;");
+    const block = [
+      "    if (IsIconic(found)) ShowWindow(found, SW_RESTORE);",
+      "    // Alt with a held modifier is a shortcut (Alt+Shift switches EN-CA/FR-CA layouts), so skip the tap.",
+      "    if (!AnyModifierHeld()) {",
+      "      TapAlt();",
+      "      // Let the Alt key-up reach the old foreground window, not Chrome (where it opens the menu).",
+      "      Thread.Sleep(50);",
+      "    }",
+      "    SetForegroundWindow(found);",
+      "    for (int i = 0; i < 20; i++) {",
+      "      if (GetForegroundWindow() == found) return 0;",
+    ].join("\n");
+    expect(script).toContain(block);
+    expect(script.split("TapAlt();")).toHaveLength(2);
+  });
+
+  it("sleeps between the Alt tap and SetForegroundWindow so the key-up reaches the old foreground window", async () => {
+    exitWith(0);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER);
+    const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
+    const tap = script.indexOf("TapAlt();");
+    const sleep = script.indexOf("Thread.Sleep(50);", tap);
+    expect(tap).toBeGreaterThan(0);
+    expect(sleep).toBeGreaterThan(tap);
+    expect(sleep).toBeLessThan(script.indexOf("SetForegroundWindow(found);"));
+  });
+
   it("uses the same fixed script for every title", async () => {
     exitWith(0);
     const { activateWindow } = await import("./foregroundWindow.js");
