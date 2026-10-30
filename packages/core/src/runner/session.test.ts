@@ -6,8 +6,19 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildExpectations } from "../ax/buildExpectations.js";
+import type { ActivateResult } from "../drivers/foregroundWindow.js";
 import type { FocusRecovery, NavKind, ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { withSession, type SessionOptions } from "./session.js";
+
+const mocks = vi.hoisted(() => ({
+  activate: vi.fn<(title: string, timeoutMs?: number) => Promise<ActivateResult>>(),
+  platform: vi.fn<() => NodeJS.Platform>(),
+}));
+
+vi.mock("../drivers/foregroundWindow.js", () => ({ activateWindow: mocks.activate }));
+// Only session.ts sees this; Playwright is external and keeps the real platform.
+vi.mock("node:os", async (importOriginal) => ({ ...(await importOriginal<typeof import("node:os")>()), platform: mocks.platform }));
 
 const TILE_HTML = `<!doctype html><html lang="en"><head><title>Tile</title></head><body>
 <h1>Page heading</h1>
@@ -38,6 +49,9 @@ class FakeDriver implements ScreenReaderDriver {
   async waitForFocus(marker: string, recovery?: FocusRecovery) {
     this.log.push(`waitForFocus:${marker}`);
     this.recovery = recovery;
+  }
+  async exitFocusMode() {
+    this.log.push("exitFocusMode");
   }
   async press(key: string) {
     this.log.push(`press:${key}`);
@@ -91,9 +105,12 @@ afterAll(async () => {
 beforeEach(() => {
   log = [];
   browsers = [];
+  mocks.activate.mockReset().mockResolvedValue("activated");
+  mocks.platform.mockReset().mockReturnValue("win32");
   const launch = chromium.launch.bind(chromium);
+  // Always headless, so headed-mode sessions can be tested without opening windows.
   vi.spyOn(chromium, "launch").mockImplementation(async (options) => {
-    const browser = await launch(options);
+    const browser = await launch({ ...options, headless: true });
     browser.on("disconnected", () => log.push("browserClosed"));
     browsers.push(browser);
     return browser;
@@ -220,6 +237,7 @@ describe("withSession navigation", () => {
       `matched ${count} elements; expected exactly 1`,
     );
     expect(log).not.toContain("start");
+    expect(mocks.activate).not.toHaveBeenCalled();
   });
 
   it("rejects an invalid scope selector", async () => {
@@ -320,6 +338,173 @@ describe("Session", () => {
     await withSession(opts(), async (s) => {
       expect(await s.inScope("#outside")).toBe(true);
     });
+  });
+
+  it("focusState reports start, the expectation selector, and scope containment", async () => {
+    const start = { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false };
+    await withSession(opts({ scope: "#tile" }), async (s) => {
+      expect(await s.focusState()).toEqual(start);
+      await s.enterScope();
+      expect(await s.focusState()).toEqual(start);
+
+      await s.page.focus("#tile button");
+      const state = await s.focusState();
+      const button = (await buildExpectations(s.page)).find((e) => e.role === "button");
+      expect(state).toEqual({
+        id: expect.any(Number),
+        selector: button?.selector,
+        html: "<button>Add</button>",
+        tagName: "button",
+        inScope: true,
+        atStart: false,
+        hidden: false,
+        inModal: false,
+        compound: false,
+        hasTabindexAttr: false,
+      });
+
+      await s.page.focus("#outside");
+      expect(await s.focusState()).toMatchObject({ selector: "#outside", inScope: false, atStart: false });
+    });
+    await withSession(opts(), async (s) => {
+      await s.page.focus("#outside");
+      expect(await s.focusState()).toMatchObject({ selector: "#outside", inScope: true, atStart: false, hidden: false });
+    });
+  });
+
+  it("focusState follows shadow roots and detects aria-hidden across shadow hosts", async () => {
+    await withSession(opts({ scope: "#tile" }), async (s) => {
+      await s.page.evaluate(() => {
+        const tile = document.getElementById("tile");
+        const host = document.createElement("div");
+        host.id = "host";
+        host.attachShadow({ mode: "open" }).innerHTML = '<button id="deep">Deep</button>';
+        const hiddenHost = document.createElement("div");
+        hiddenHost.setAttribute("aria-hidden", "true");
+        hiddenHost.attachShadow({ mode: "open" }).innerHTML = '<button id="ghost">Ghost</button>';
+        const outsideHost = document.createElement("div");
+        outsideHost.attachShadow({ mode: "open" }).innerHTML = '<button id="far">Far</button>';
+        tile?.append(host, hiddenHost);
+        document.body.append(outsideHost);
+        const hiddenLink = document.createElement("div");
+        hiddenLink.setAttribute("aria-hidden", "true");
+        hiddenLink.innerHTML = '<a href="#x" id="hid">Hidden</a>';
+        tile?.append(hiddenLink);
+      });
+      const focusDeep = (id: string) =>
+        s.page.evaluate((target) => {
+          document.querySelectorAll("div").forEach((div) => div.shadowRoot?.getElementById(target)?.focus());
+        }, id);
+
+      await focusDeep("deep");
+      expect(await s.focusState()).toMatchObject({ selector: "#deep", inScope: true, atStart: false, hidden: false });
+      await focusDeep("ghost");
+      expect(await s.focusState()).toMatchObject({ selector: "#ghost", inScope: true, hidden: true });
+      await focusDeep("far");
+      expect(await s.focusState()).toMatchObject({ selector: "#far", inScope: false, hidden: false });
+      await s.page.focus("#hid");
+      expect(await s.focusState()).toMatchObject({ selector: "#hid", inScope: true, hidden: true });
+    });
+  });
+
+  it("focusState gives stable per-element ids and flags tabindex, compound stops and modals", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.evaluate(() => {
+        document.body.insertAdjacentHTML(
+          "beforeend",
+          '<div id="h1"></div><div id="h2"></div><div id="d" tabindex="0">D</div>' +
+            '<input id="date" type="date" aria-label="Date"><iframe id="f" title="F"></iframe>' +
+            '<div role="dialog" aria-modal="TRUE" aria-label="M"><button id="m">M</button></div>' +
+            '<dialog id="dlg"><button id="n">N</button></dialog>',
+        );
+        for (const id of ["h1", "h2"]) {
+          document.getElementById(id)?.attachShadow({ mode: "open" }).append(Object.assign(document.createElement("button"), { id: "cta" }));
+        }
+      });
+      const focusCta = (host: string) => s.page.evaluate((h) => document.getElementById(h)?.shadowRoot?.getElementById("cta")?.focus(), host);
+
+      await s.page.focus("#outside");
+      const outside = (await s.focusState()).id;
+      await s.page.focus("#inside");
+      const inside = (await s.focusState()).id;
+      await s.page.focus("#outside");
+      expect((await s.focusState()).id).toBe(outside);
+      expect(inside).not.toBe(outside);
+
+      await focusCta("h1");
+      const cta1 = await s.focusState();
+      await focusCta("h2");
+      const cta2 = await s.focusState();
+      expect(cta2.selector).toBe(cta1.selector);
+      expect(cta2.id).not.toBe(cta1.id);
+
+      await s.page.focus("#d");
+      expect(await s.focusState()).toMatchObject({ tagName: "div", hasTabindexAttr: true, compound: false, inModal: false });
+      await s.page.focus("#date");
+      expect(await s.focusState()).toMatchObject({ tagName: "input", compound: true });
+      await s.page.focus("#f");
+      expect(await s.focusState()).toMatchObject({ tagName: "iframe", compound: true });
+      await s.page.focus("#m");
+      expect(await s.focusState()).toMatchObject({ selector: "#m", inModal: true });
+      await s.page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).showModal());
+      expect(await s.focusState()).toMatchObject({ selector: "#n", inModal: true });
+    });
+  });
+});
+
+describe("withSession window activation", () => {
+  const headed = (overrides: Partial<SessionOptions> = {}) => opts({ headless: false, ...overrides });
+  const currentTitle = () => browsers[0]!.contexts()[0]!.pages()[0]!.title();
+
+  it("activates the browser under a temporary marker title before starting the driver, then restores the title", async () => {
+    const seen: string[] = [];
+    mocks.activate.mockImplementation(async (title) => {
+      log.push("activate");
+      seen.push(title, await currentTitle());
+      return "activated";
+    });
+    const title = await withSession(headed({ scope: "#tile" }), async (s) => s.page.title());
+    expect(log).toEqual(["activate", "start", "focusWebContent", "stop", "browserClosed"]);
+    expect(seen[0]).toMatch(/^Bell Tester [a-z]+ [a-z]+ [a-z]+$/);
+    expect(seen[1]).toBe(seen[0]);
+    expect(title).toBe("Tile");
+  });
+
+  it("retries not-found after 300/600/900ms with the same marker, then proceeds", async () => {
+    mocks.activate.mockResolvedValue("not-found");
+    const started = Date.now();
+    const title = await withSession(headed(), async (s) => s.page.title());
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_750);
+    expect(mocks.activate).toHaveBeenCalledTimes(4);
+    expect(new Set(mocks.activate.mock.calls.map(([marker]) => marker)).size).toBe(1);
+    expect(log).toEqual(["start", "focusWebContent", "stop", "browserClosed"]);
+    expect(title).toBe("Tile");
+  }, 15_000);
+
+  it("stops retrying once the window is found", async () => {
+    mocks.activate.mockResolvedValueOnce("not-found").mockResolvedValueOnce("not-found").mockResolvedValue("activated");
+    await withSession(headed(), async () => undefined);
+    expect(mocks.activate).toHaveBeenCalledTimes(3);
+  });
+
+  it.each<ActivateResult>(["failed", "multiple"])("proceeds without retrying when activation returns %s", async (result) => {
+    mocks.activate.mockResolvedValue(result);
+    const title = await withSession(headed(), async (s) => s.page.title());
+    expect(mocks.activate).toHaveBeenCalledTimes(1);
+    expect(log).toEqual(["start", "focusWebContent", "stop", "browserClosed"]);
+    expect(title).toBe("Tile");
+  });
+
+  it("is skipped on non-Windows platforms", async () => {
+    mocks.platform.mockReturnValue("linux");
+    await withSession(headed(), async () => undefined);
+    expect(mocks.activate).not.toHaveBeenCalled();
+    expect(log).toEqual(["start", "focusWebContent", "stop", "browserClosed"]);
+  });
+
+  it("is skipped for headless sessions", async () => {
+    await withSession(opts(), async () => undefined);
+    expect(mocks.activate).not.toHaveBeenCalled();
   });
 });
 

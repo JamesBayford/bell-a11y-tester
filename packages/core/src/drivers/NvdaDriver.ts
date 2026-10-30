@@ -9,7 +9,7 @@ import {
   startLoopbackRelay,
   type LoopbackRelay,
 } from "../nvda/loopbackRelay.js";
-import { uniqueMarker } from "../util/marker.js";
+import { MARKER_TITLE_TIMEOUT_MS, withMarkerTitle } from "../util/markerTitle.js";
 import { redactUrl } from "../util/redactUrl.js";
 import { FOREGROUND_TIMEOUT_MS, placeBehindForeground, type PlaceResult } from "./foregroundWindow.js";
 import type { FocusRecovery, NavKind, ScreenReaderDriver } from "./ScreenReaderDriver.js";
@@ -22,7 +22,6 @@ const NOT_FOUND_RETRY_MS = 300;
 const FOREGROUND_TIMEOUT_FLOOR_MS = 1_000;
 const PROBES_PER_SWITCH = 3;
 const PROBE_GAP_MS = 500;
-const MARKER_TITLE_TIMEOUT_MS = 5_000;
 const MAX_FOCUS_PROBES = 20;
 export const DEFAULT_FOCUS_TIMEOUT_MS = 45_000;
 export const DEFAULT_WAIT_FOR_FOCUS_TIMEOUT_MS = 20_000;
@@ -171,44 +170,6 @@ async function foregroundAndConfirm(relay: LoopbackRelay, marker: string, deadli
     }
   }
   return result;
-}
-
-// Playwright emulates focus (hasFocus() is always true), so a unique title is what tells our window apart.
-async function withMarkerTitle(page: Page, action: (marker: string) => Promise<void>): Promise<void> {
-  const marker = uniqueMarker();
-  const saved = await page.evaluate((t) => {
-    // getElementsByTagName also matches SVG <title>, which document.title ignores.
-    const existing = [...document.getElementsByTagName("title")].find((el) => el instanceof HTMLTitleElement);
-    const original = { hadTitle: existing !== undefined, text: existing?.textContent ?? "" };
-    document.title = t;
-    return original;
-  }, marker);
-
-  let failed = false;
-  let failure: unknown;
-  try {
-    await page.waitForFunction((t) => document.title === t, marker, { timeout: MARKER_TITLE_TIMEOUT_MS });
-    await action(marker);
-  } catch (error) {
-    failed = true;
-    failure = error;
-  }
-
-  try {
-    await page.evaluate((original) => {
-      const title = [...document.getElementsByTagName("title")].find((el) => el instanceof HTMLTitleElement);
-      if (!original.hadTitle) title?.remove();
-      else if (title) title.textContent = original.text;
-    }, saved);
-  } catch (restoreError) {
-    if (failed) {
-      throw new AggregateError([failure, restoreError], "Focusing the browser failed and restoring the title also failed", {
-        cause: restoreError,
-      });
-    }
-    throw restoreError;
-  }
-  if (failed) throw failure;
 }
 
 export interface NvdaDriverOptions {
@@ -399,6 +360,11 @@ export class NvdaDriver implements ScreenReaderDriver {
       result = await foregroundAndConfirm(relay, windowMarker, Date.now() + this.#focusTimeoutMs);
     });
     return result;
+  }
+
+  async exitFocusMode(): Promise<void> {
+    if (!this.#relay) throw new Error("NvdaDriver is not started.");
+    await nvda.perform(nvda.keyboardCommands.exitFocusMode, { capture: false });
   }
 
   press(key: string): Promise<string[]> {

@@ -120,3 +120,83 @@ describe("placeBehindForeground", () => {
     expect(mocks.execFile).not.toHaveBeenCalled();
   });
 });
+
+describe("activateWindow", () => {
+  it("passes the title only through the environment, never in argv or the script", async () => {
+    exitWith(0);
+    const { activateWindow, FOREGROUND_TITLE_ENV, FOREGROUND_TIMEOUT_MS } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER);
+
+    const [file, args, options] = mocks.execFile.mock.calls[0]!;
+    expect(file).toBe("powershell.exe");
+    expect(args.slice(0, 5)).toEqual(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
+    expect(args.join(" ")).not.toContain("amber");
+    expect(args.at(-1)).toContain(`exit [BellA11yActivate]::Run($env:${FOREGROUND_TITLE_ENV})`);
+    expect(options.env[FOREGROUND_TITLE_ENV]).toBe(MARKER);
+    expect(Object.keys(options.env).filter((k) => k.startsWith("BELL_A11Y_FOREGROUND"))).toEqual([FOREGROUND_TITLE_ENV]);
+    expect(options.windowsHide).toBe(true);
+    expect(options.timeout).toBe(FOREGROUND_TIMEOUT_MS);
+  });
+
+  it("restores a minimized window, taps Alt, sets the foreground and verifies it, never using topmost", async () => {
+    exitWith(0);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER, 1_234);
+    expect(mocks.execFile.mock.calls[0]![2].timeout).toBe(1_234);
+    const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
+    const steps = [
+      "if (count == 0) return 2;",
+      "if (count > 1) return 3;",
+      "if (IsIconic(found)) ShowWindow(found, SW_RESTORE);",
+      "TapAlt();",
+      "SetForegroundWindow(found);",
+      "if (GetForegroundWindow() == found) return 0;",
+      "return 5;",
+    ];
+    const positions = steps.map((step) => script.indexOf(step));
+    expect(positions.every((p) => p >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(script).toContain("const ushort VK_MENU = 0x12;");
+    expect(script).toContain("const uint KEYEVENTF_KEYUP = 0x0002;");
+    expect(script).toContain("inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;");
+    expect(script).toContain("SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));");
+    expect(script).toContain("for (int i = 0; i < 20; i++) {");
+    expect(script).toContain("Thread.Sleep(50);");
+    expect(script).not.toMatch(/HWND_TOPMOST|SetWindowPos|WS_EX_TOPMOST/);
+  });
+
+  it("uses the same fixed script for every title", async () => {
+    exitWith(0);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER);
+    await activateWindow("Bell Tester delta ember fjord");
+    expect(mocks.execFile.mock.calls[0]![1]).toEqual(mocks.execFile.mock.calls[1]![1]);
+  });
+
+  it.each([
+    [0, "activated"],
+    [2, "not-found"],
+    [3, "multiple"],
+    [5, "failed"],
+    [1, "failed"],
+  ])("maps exit code %i to %s", async (code, expected) => {
+    exitWith(code);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await expect(activateWindow(MARKER)).resolves.toBe(expected);
+  });
+
+  it.each([
+    ["a timeout", { killed: true }],
+    ["a helper that did not start", { code: "ENOENT" }],
+  ])("returns failed for %s instead of throwing", async (_name, extra) => {
+    exitWith(null, extra);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await expect(activateWindow(MARKER)).resolves.toBe("failed");
+  });
+
+  it("refuses an empty prefix, which would match any window", async () => {
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await expect(activateWindow("")).rejects.toThrow(/non-empty/);
+    expect(mocks.execFile).not.toHaveBeenCalled();
+  });
+});

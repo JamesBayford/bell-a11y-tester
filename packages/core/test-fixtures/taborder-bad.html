@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tab order bad fixture</title></head>
+<body>
+  <main>
+    <h1>Deals</h1>
+    <div id="tile">
+      <h2>Fibe TV</h2>
+      <a href="#watch">Watch now</a>
+      <button id="icon-cart" type="button"><svg aria-hidden="true" width="16" height="16"><circle cx="8" cy="8" r="6"></circle></svg></button>
+    </div>
+    <div id="fake-button" tabindex="0">Buy now</div>
+    <div id="offer" aria-hidden="true"><p>Limited offer</p><a id="ghost-link" href="#offer">See offer</a></div>
+    <label>Promo code <input id="promo" type="text"></label>
+    <a href="#after">After the trap</a>
+  </main>
+  <script>
+    document.getElementById("promo").addEventListener("keydown", function (event) {
+      if (event.key !== "Tab") return;
+      event.preventDefault();
+      this.focus();
+    });
+  </script>
+</body>
+</html>

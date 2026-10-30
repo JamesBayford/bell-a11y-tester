@@ -1,9 +1,14 @@
 import { readFile } from "node:fs/promises";
+import { platform } from "node:os";
 import path from "node:path";
 import { chromium, type BrowserContextOptions, type Page } from "playwright";
+import { uniqueSelectorSource } from "../ax/selector.js";
+import { snippetSource } from "../ax/snippet.js";
+import { activateWindow } from "../drivers/foregroundWindow.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import type { RunMeta } from "../types.js";
 import { uniqueMarker } from "../util/marker.js";
+import { withMarkerTitle } from "../util/markerTitle.js";
 import { redactUrl } from "../util/redactUrl.js";
 
 export interface SessionOptions {
@@ -20,6 +25,26 @@ export interface SessionOptions {
   navigationTimeoutMs?: number;
 }
 
+export interface FocusState {
+  /** Stable per-element token for this page load; omitted when atStart. */
+  id?: number;
+  /** Same format as ElementExpectation.selector; omitted when atStart. */
+  selector?: string;
+  html?: string;
+  /** Lowercase local name; omitted when atStart. */
+  tagName?: string;
+  inScope: boolean;
+  /** Focus is on nothing, the body/document, or the enterScope sentinel (e.g. after Tab left the page). */
+  atStart: boolean;
+  /** Inside aria-hidden="true" or inert content, crossing shadow hosts. */
+  hidden: boolean;
+  /** Inside [aria-modal="true"] or a modal <dialog>, crossing shadow hosts. */
+  inModal: boolean;
+  /** Element with its own internal Tab stops (iframe, media controls, date/time inputs, ...). */
+  compound: boolean;
+  hasTabindexAttr: boolean;
+}
+
 export interface Session {
   readonly page: Page;
   readonly driver: ScreenReaderDriver;
@@ -29,6 +54,8 @@ export interface Session {
   enterScope(): Promise<void>;
   /** True when the element matched by selector is the scope or inside it (always true without a scope). */
   inScope(selector: string): Promise<boolean>;
+  /** The deep (shadow-piercing) focused element. */
+  focusState(): Promise<FocusState>;
 }
 
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
@@ -36,9 +63,53 @@ type StorageState = Exclude<BrowserContextOptions["storageState"], string | unde
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "file:"]);
 const VIEWPORT = { width: 1280, height: 800 };
 const NETWORK_IDLE_CAP_MS = 5_000;
+// Chromium can take a moment to copy document.title onto its OS window.
+const ACTIVATE_RETRY_MS = [300, 600, 900];
 // A custom element so sibling :nth-of-type selectors and page CSS for spans are unaffected.
 const SENTINEL_TAG = "bell-a11y-sentinel";
 const SENTINEL_STYLE = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)";
+const COMPOUND_SELECTOR = [
+  "iframe",
+  "frame",
+  "object",
+  "embed",
+  "video[controls]",
+  "audio[controls]",
+  ...["date", "time", "datetime-local", "month", "week"].map((t) => `input[type="${t}" i]`),
+].join(", ");
+
+// Called with (scopeSelector or null, sentinelTag); returns a FocusState.
+const FOCUS_STATE_FN = `function (scopeSel, sentinelTag) {
+  var uniqueSelector = (${uniqueSelectorSource});
+  var snippet = (${snippetSource});
+  var el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (!el || el === document.body || el === document.documentElement || el.localName === sentinelTag) {
+    return { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false };
+  }
+  function composedSome(test) {
+    for (var n = el; n; n = n.getRootNode().host) if (test(n)) return true;
+    return false;
+  }
+  var ids = window.__bellA11yIds || (window.__bellA11yIds = new WeakMap());
+  if (!ids.has(el)) {
+    window.__bellA11yNextId = (window.__bellA11yNextId || 0) + 1;
+    ids.set(el, window.__bellA11yNextId);
+  }
+  var scope = scopeSel === null ? null : document.querySelector(scopeSel);
+  return {
+    id: ids.get(el),
+    selector: uniqueSelector(el),
+    html: snippet(el),
+    tagName: el.localName,
+    inScope: scopeSel === null || (scope !== null && composedSome(function (n) { return scope.contains(n); })),
+    atStart: false,
+    hidden: composedSome(function (n) { return n.closest('[aria-hidden="true"], [inert]') !== null; }),
+    inModal: composedSome(function (n) { return n.closest('[aria-modal="true" i], dialog:modal') !== null; }),
+    compound: el.matches(${JSON.stringify(COMPOUND_SELECTOR)}),
+    hasTabindexAttr: el.hasAttribute("tabindex")
+  };
+}`;
 
 function validateUrl(raw: string): string {
   let url: URL;
@@ -107,6 +178,18 @@ function countMatches(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
+// Best effort: a screen reader reports the window that is already foreground when it starts.
+async function activateBrowserWindow(page: Page, headless: boolean): Promise<void> {
+  // A headless browser has no OS window.
+  if (headless || platform() !== "win32") return;
+  await withMarkerTitle(page, async (marker) => {
+    for (const delay of [0, ...ACTIVATE_RETRY_MS]) {
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      if ((await activateWindow(marker)) !== "not-found") return;
+    }
+  });
+}
+
 async function assertSingleScope(page: Page, scope: string): Promise<void> {
   const count = await countMatches(page, scope);
   if (count === -1) throw new Error(`withSession: scope "${scope}" is not a valid CSS selector.`);
@@ -163,6 +246,10 @@ function createSession(page: Page, driver: ScreenReaderDriver, scope: string | u
         { sel: selector, scopeSel: scope },
       );
     },
+    async focusState() {
+      const args = JSON.stringify([scope ?? null, SENTINEL_TAG]);
+      return (await page.evaluate(`(${FOCUS_STATE_FN}).apply(null, ${args})`)) as FocusState;
+    },
   };
 }
 
@@ -176,9 +263,10 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
   const timeoutMs = opts.navigationTimeoutMs ?? 30_000;
   const { driver, scope } = opts;
   const startedAt = new Date().toISOString();
+  const headless = opts.headless ?? false;
 
   const browser = await chromium.launch({
-    headless: opts.headless ?? false,
+    headless,
     args: ["--force-renderer-accessibility"],
   });
   let driverStartAttempted = false;
@@ -188,6 +276,7 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
     const page = await context.newPage();
     await navigate(page, url, timeoutMs);
     if (scope !== undefined) await assertSingleScope(page, scope);
+    await activateBrowserWindow(page, headless);
     driverStartAttempted = true;
     await driver.start();
     await driver.focusWebContent(page);

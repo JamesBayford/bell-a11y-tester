@@ -246,6 +246,15 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.stop();
   });
 
+  it("exitFocusMode performs only NVDA's exit focus mode command and logs no speech", async () => {
+    const { driver, events } = await startedDriver({});
+    await driver.exitFocusMode();
+    expect(events).toEqual(["exitFocusMode"]);
+    expect(await driver.spokenLog()).toEqual([]);
+    await driver.stop();
+    await expect(driver.exitFocusMode()).rejects.toThrow("NvdaDriver is not started.");
+  });
+
   it("places the window behind the foreground, presses Alt+Escape once, then leaves focus mode and goes to the top", async () => {
     const { driver, events, page, marker } = await startedDriver({});
     await driver.focusWebContent(page);

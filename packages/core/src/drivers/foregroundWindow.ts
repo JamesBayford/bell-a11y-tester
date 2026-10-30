@@ -100,3 +100,98 @@ export async function placeBehindForeground(titlePrefix: string, timeoutMs = FOR
     throw new Error(`Could not place the test browser behind the foreground window (${reason}).`);
   }
 }
+
+export type ActivateResult = "activated" | "not-found" | "multiple" | "failed";
+
+// Exit 0 means "activated"; 5 (not foreground after 1s) and every other failure mean "failed".
+const ACTIVATE_EXIT_RESULTS = new Map<number, ActivateResult>([
+  [2, "not-found"],
+  [3, "multiple"],
+]);
+
+// Only used while NVDA is NOT running: NVDA ignores foreground changes it didn't cause, and the foreground lock needs the Alt tap.
+const ACTIVATE_SCRIPT = `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public static class BellA11yActivate {
+  delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  // MOUSEINPUT is the largest member, so it sets the size SendInput expects.
+  [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public InputUnion u; }
+  const int SW_RESTORE = 9;
+  const uint INPUT_KEYBOARD = 1;
+  const uint KEYEVENTF_KEYUP = 0x0002;
+  const ushort VK_MENU = 0x12;
+
+  static void TapAlt() {
+    INPUT[] inputs = new INPUT[2];
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].u.ki.wVk = VK_MENU;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].u.ki.wVk = VK_MENU;
+    inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static int Run(string prefix) {
+    if (String.IsNullOrEmpty(prefix)) return 2;
+    IntPtr found = IntPtr.Zero;
+    int count = 0;
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd)) return true;
+      int length = GetWindowTextLength(hWnd);
+      if (length < prefix.Length) return true;
+      StringBuilder text = new StringBuilder(length + 1);
+      GetWindowText(hWnd, text, text.Capacity);
+      if (text.ToString().StartsWith(prefix, StringComparison.Ordinal)) { found = hWnd; count++; }
+      return true;
+    }, IntPtr.Zero);
+    if (count == 0) return 2;
+    if (count > 1) return 3;
+    if (IsIconic(found)) ShowWindow(found, SW_RESTORE);
+    TapAlt();
+    SetForegroundWindow(found);
+    for (int i = 0; i < 20; i++) {
+      if (GetForegroundWindow() == found) return 0;
+      Thread.Sleep(50);
+    }
+    return 5;
+  }
+}
+'@
+exit [BellA11yActivate]::Run($env:${FOREGROUND_TITLE_ENV})
+`;
+
+/** Makes the only visible top-level window whose title starts with titlePrefix the foreground window. Never throws for helper failures. */
+export async function activateWindow(titlePrefix: string, timeoutMs = FOREGROUND_TIMEOUT_MS): Promise<ActivateResult> {
+  if (titlePrefix === "") throw new Error("activateWindow needs a non-empty title prefix.");
+  try {
+    await execFileAsync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ACTIVATE_SCRIPT],
+      {
+        env: { ...process.env, [FOREGROUND_TITLE_ENV]: titlePrefix },
+        timeout: timeoutMs,
+        windowsHide: true,
+      },
+    );
+    return "activated";
+  } catch (error) {
+    const { code } = error as { code?: unknown };
+    return (typeof code === "number" ? ACTIVATE_EXIT_RESULTS.get(code) : undefined) ?? "failed";
+  }
+}

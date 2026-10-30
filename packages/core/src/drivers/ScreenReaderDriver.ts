@@ -18,6 +18,8 @@ export interface ScreenReaderDriver {
   focusWebContent(page: Page): Promise<void>;
   /** Resolves once the screen reader reports focus on an element whose name contains marker; speaks nothing into spokenLog(). */
   waitForFocus(marker: string, recovery?: FocusRecovery): Promise<void>;
+  /** Switches to browse mode so the next Escape reaches the page; speaks nothing into spokenLog(). */
+  exitFocusMode(): Promise<void>;
   /** Each action resolves with one entry per NVDA speech message for this action. */
   press(key: string): Promise<string[]>;
   next(kind: NavKind): Promise<string[]>;

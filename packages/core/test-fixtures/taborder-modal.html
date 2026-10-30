@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tab order modal fixture</title></head>
+<body>
+  <div id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <h2 id="dlg-title">Apply a promo code</h2>
+    <button type="button" id="close">Close</button>
+    <label>Promo code <input type="text" id="promo"></label>
+  </div>
+  <main>
+    <h1>Phones</h1>
+    <a href="#after" id="after">Shop phones</a>
+  </main>
+  <script>
+    // Tab cycles Close <-> Promo code; Escape closes the dialog. Shift+Tab probing ends on the text input (NVDA focus mode).
+    const dlg = document.getElementById("dlg");
+    const items = [document.getElementById("close"), document.getElementById("promo")];
+    dlg.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        items[(items.indexOf(document.activeElement) + 1) % items.length].focus();
+      } else if (e.key === "Escape") {
+        dlg.remove();
+        document.getElementById("after").focus();
+      }
+    });
+  </script>
+</body>
+</html>

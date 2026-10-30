@@ -24,6 +24,7 @@ class FakeDriver implements ScreenReaderDriver {
   async stop() {}
   async focusWebContent() {}
   async waitForFocus() {}
+  async exitFocusMode() {}
   async press() {
     return [];
   }
