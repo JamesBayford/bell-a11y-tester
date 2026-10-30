@@ -1,8 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { NvdaDriver } from "../drivers/NvdaDriver.js";
 import { matchExpectation, type SpeechExpectation } from "../speech/matchExpectation.js";
+import { nvdaTestTimeout, useNvdaHarness } from "../testing/nvdaTestHarness.js";
 import { withSession } from "./session.js";
 
 const HTML = `<!doctype html>
@@ -21,6 +21,7 @@ const HTML = `<!doctype html>
 
 let server: Server;
 let url: string;
+const nvdaHarness = useNvdaHarness();
 
 // Every phrase must match, so leaked sentinel or late focus speech fails the test.
 function expectSpoken(phrases: string[], expected: SpeechExpectation): void {
@@ -44,8 +45,8 @@ afterAll(async () => {
 });
 
 describe("withSession with NVDA", () => {
-  it("enterScope puts NVDA's browse cursor and DOM focus just before the scope", async () => {
-    await withSession({ url, scope: "#tile", driver: new NvdaDriver() }, async (s) => {
+  it("enterScope puts NVDA's browse cursor and DOM focus just before the scope", { timeout: nvdaTestTimeout({ waitForFocusCalls: 2, workMs: 20_000 }) }, async () => {
+    await withSession({ url, scope: "#tile", driver: nvdaHarness.driver() }, async (s) => {
       await s.enterScope();
       expectSpoken(await s.driver.next("heading"), { name: "Fibe TV tile", role: "heading", level: 2 });
 
@@ -54,8 +55,8 @@ describe("withSession with NVDA", () => {
     });
   });
 
-  it("enterScope without a scope puts NVDA at the top of the page", async () => {
-    await withSession({ url, driver: new NvdaDriver() }, async (s) => {
+  it("enterScope without a scope puts NVDA at the top of the page", { timeout: nvdaTestTimeout({ waitForFocusCalls: 1, workMs: 20_000 }) }, async () => {
+    await withSession({ url, driver: nvdaHarness.driver() }, async (s) => {
       await s.driver.next("heading");
       await s.driver.next("heading");
       await s.enterScope();

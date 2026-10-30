@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NavKind, ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
+import type { FocusRecovery, NavKind, ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { withSession, type SessionOptions } from "./session.js";
 
 const TILE_HTML = `<!doctype html><html lang="en"><head><title>Tile</title></head><body>
@@ -19,6 +19,7 @@ const TWO_HTML = `<!doctype html><html lang="en"><body><div class="x"></div><div
 class FakeDriver implements ScreenReaderDriver {
   readonly name = "NVDA" as const;
   readonly version = "fake-1";
+  recovery: FocusRecovery | undefined;
   constructor(
     readonly log: string[],
     private readonly fail: { start?: Error; stop?: Error } = {},
@@ -34,8 +35,9 @@ class FakeDriver implements ScreenReaderDriver {
   async focusWebContent() {
     this.log.push("focusWebContent");
   }
-  async waitForFocus(marker: string) {
+  async waitForFocus(marker: string, recovery?: FocusRecovery) {
     this.log.push(`waitForFocus:${marker}`);
+    this.recovery = recovery;
   }
   async press(key: string) {
     this.log.push(`press:${key}`);
@@ -280,6 +282,31 @@ describe("Session", () => {
       await s.page.keyboard.press("Tab");
       expect(await activeId(s.page)).toBe("outside");
       expect(log.filter((entry) => entry.startsWith("press:"))).toEqual([]);
+    });
+  });
+
+  it("enterScope gives waitForFocus the page and a refocus that fires a fresh focus event on the sentinel", async () => {
+    const driver = new FakeDriver(log);
+    await withSession(opts({ driver, scope: "#tile" }), async (s) => {
+      await s.enterScope();
+      expect(driver.recovery?.page).toBe(s.page);
+      await s.page.evaluate(() => {
+        const sentinel = document.querySelector("bell-a11y-sentinel");
+        if (sentinel) sentinel.addEventListener("focus", () => sentinel.setAttribute("data-refocused", "yes"));
+      });
+      await driver.recovery?.refocus();
+      const state = await sentinelState(s.page);
+      expect(state).toMatchObject({ count: 1, activeIsSentinel: true, next: "tile" });
+      expect(await s.page.getAttribute("bell-a11y-sentinel", "data-refocused")).toBe("yes");
+    });
+  });
+
+  it("refocus fails clearly when the page removed the sentinel", async () => {
+    const driver = new FakeDriver(log);
+    await withSession(opts({ driver }), async (s) => {
+      await s.enterScope();
+      await s.page.evaluate(() => document.querySelector("bell-a11y-sentinel")?.remove());
+      await expect(driver.recovery?.refocus()).rejects.toThrow("enterScope: the focus sentinel could not be re-focused.");
     });
   });
 

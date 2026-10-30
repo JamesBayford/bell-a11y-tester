@@ -1,22 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { NvdaDriver } from "../drivers/NvdaDriver.js";
 import { withSession } from "../runner/session.js";
+import { nvdaTestTimeout, useNvdaHarness } from "../testing/nvdaTestHarness.js";
 import type { CheckResult } from "../types.js";
 import { runHeadingsCheck } from "./headings.js";
 
 const GOOD = new URL("../../test-fixtures/headings-good.html", import.meta.url).href;
 const BAD = new URL("../../test-fixtures/headings-bad.html", import.meta.url).href;
+const nvdaHarness = useNvdaHarness();
 
 async function run(url: string, scope?: string): Promise<{ result: CheckResult; detail: string }> {
-  const result = await withSession({ url, driver: new NvdaDriver(), ...(scope !== undefined && { scope }) }, runHeadingsCheck);
+  const result = await withSession({ url, driver: nvdaHarness.driver(), ...(scope !== undefined && { scope }) }, runHeadingsCheck);
   const detail = JSON.stringify({ error: result.error, spoken: result.transcript.map((s) => `${s.result}: ${s.spoken}`) });
   return { result, detail };
 }
 
 const ruleIds = (result: CheckResult) => result.issues.map((i) => i.ruleId).sort();
 
-// A run takes ~25s locally, but focusing the browser for NVDA on a busy desktop can take much longer.
-describe("runHeadingsCheck with NVDA", { timeout: 180_000 }, () => {
+// The heading walk itself takes ~25s locally.
+describe("runHeadingsCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocusCalls: 1, workMs: 60_000 }) }, () => {
   it("good page: only the heading-descriptive review prompt", async () => {
     const { result, detail } = await run(GOOD);
     expect(result.status, detail).toBe("completed");

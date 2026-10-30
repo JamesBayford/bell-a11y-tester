@@ -139,7 +139,18 @@ function createSession(page: Page, driver: ScreenReaderDriver, scope: string | u
         },
         { sel: scope ?? null, tag: SENTINEL_TAG, style: SENTINEL_STYLE, label: marker },
       );
-      await driver.waitForFocus(marker);
+      const refocus = async () => {
+        const focused = await page.evaluate((tag) => {
+          const sentinel = document.querySelector(tag);
+          if (!(sentinel instanceof HTMLElement)) return false;
+          // focus() on the already-focused element fires no event for NVDA to follow.
+          sentinel.blur();
+          sentinel.focus();
+          return document.activeElement === sentinel;
+        }, SENTINEL_TAG);
+        if (!focused) throw new Error("enterScope: the focus sentinel could not be re-focused.");
+      };
+      await driver.waitForFocus(marker, { page, refocus });
     },
     async inScope(selector: string) {
       if (scope === undefined) return true;

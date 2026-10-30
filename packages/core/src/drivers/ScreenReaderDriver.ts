@@ -2,6 +2,13 @@ import type { Page } from "playwright";
 
 export type NavKind = "heading" | "landmark" | "formField" | "link" | "button" | "graphic" | "item";
 
+/** Lets waitForFocus bring the browser back if another window took the foreground. */
+export interface FocusRecovery {
+  page: Page;
+  /** Fires a fresh focus event on the element whose name contains the waitForFocus marker. */
+  refocus(): Promise<void>;
+}
+
 export interface ScreenReaderDriver {
   readonly name: "NVDA" | "VoiceOver";
   readonly version: string;
@@ -10,7 +17,7 @@ export interface ScreenReaderDriver {
   /** Leaves the screen reader reading the page document with its cursor at the top. */
   focusWebContent(page: Page): Promise<void>;
   /** Resolves once the screen reader reports focus on an element whose name contains marker; speaks nothing into spokenLog(). */
-  waitForFocus(marker: string): Promise<void>;
+  waitForFocus(marker: string, recovery?: FocusRecovery): Promise<void>;
   /** Each action resolves with one entry per NVDA speech message for this action. */
   press(key: string): Promise<string[]>;
   next(kind: NavKind): Promise<string[]>;

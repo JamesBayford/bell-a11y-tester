@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:nvda": "vitest run --config vitest.nvda.config.ts",
     "setup": "playwright install chromium && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-nvda.ps1",
-    "smoke:nvda": "tsc -b packages/core && node packages/core/scripts/smoke-nvda.ts"
+    "smoke:nvda": "tsc -b packages/core && node packages/core/scripts/smoke-nvda.ts",
+    "soak:nvda": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/soak-nvda.ps1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

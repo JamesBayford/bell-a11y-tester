@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PlaceResult } from "./foregroundWindow.js";
 
 const mocks = vi.hoisted(() => ({
   nvdaStart: vi.fn<(options: unknown) => Promise<void>>(),
@@ -7,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   nvdaPress: vi.fn<(key: string) => Promise<void>>(),
   relayClose: vi.fn(() => Promise.resolve()),
   followerJoined: vi.fn<() => Promise<void>>(() => Promise.reject(new Error("NVDA did not connect"))),
+  foreground: vi.fn<(titlePrefix: string, timeoutMs?: number) => Promise<PlaceResult>>(),
   speech: [] as string[],
 }));
 
@@ -33,6 +35,8 @@ vi.mock("node:child_process", () => ({
   },
 }));
 
+vi.mock("./foregroundWindow.js", () => ({ placeBehindForeground: mocks.foreground, FOREGROUND_TIMEOUT_MS: 10_000 }));
+
 vi.mock("../nvda/loopbackRelay.js", () => ({
   loadNvdaRelayCert: () => ({ certPem: "", keyPem: "", fingerprint: "" }),
   nvdaExecutablePath: () => "nvda.exe",
@@ -49,9 +53,36 @@ vi.mock("../nvda/loopbackRelay.js", () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.resetModules();
   vi.clearAllMocks();
   mocks.speech.length = 0;
+});
+
+// Fakes the clock so the multi-second NVDA confirmation window finishes instantly.
+async function underFakeClock<T>(action: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  let done = false;
+  const result = action().finally(() => {
+    done = true;
+  });
+  result.catch(() => undefined);
+  while (!done) await vi.advanceTimersByTimeAsync(100);
+  return result;
+}
+
+describe("classifyProbe", () => {
+  it.each([
+    ["", "empty"],
+    ["  ", "empty"],
+    ["Bell Tester amber birch - Google Chrome for Testing", "marker"],
+    ["Bell A 11y session fixture - Google Chrome for Testing", "ourBrowser"],
+    ["Inbox - Outlook", "other"],
+    ["Bell - Google Chrome", "other"],
+  ])("classifies %j as %s", async (spoken, expected) => {
+    const { classifyProbe } = await import("./NvdaDriver.js");
+    expect(classifyProbe(spoken, "bell tester amberbirch")).toBe(expected);
+  });
 });
 
 describe("assertKnownKey", () => {
@@ -95,6 +126,20 @@ describe.runIf(process.platform === "win32")("NvdaDriver.start settings", () => 
   });
 });
 
+describe.runIf(process.platform === "win32")("NvdaDriver.start notification warning", () => {
+  it("warns once per process on stderr that NVDA reads Windows notifications", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+
+    await expect(new NvdaDriver().start()).rejects.toThrow("NVDA did not connect");
+    await expect(new NvdaDriver().start()).rejects.toThrow("NVDA did not connect");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/Do not disturb/);
+    warn.mockRestore();
+  });
+});
+
 describe.runIf(process.platform === "win32")("NvdaDriver.start one-shot guard", () => {
   it("refuses any later start while guidepup's start never settled", async () => {
     mocks.nvdaStart.mockReturnValue(new Promise<void>(() => undefined));
@@ -129,23 +174,48 @@ describe.runIf(process.platform === "win32")("NvdaDriver.start one-shot guard", 
 });
 
 describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () => {
-  // NVDA reports another window first, then ours, i.e. the marker title set by the first evaluate().
-  async function startedDriver(options: { findsWindow: boolean; restoreFails?: boolean; url?: string }) {
+  // Simulates NVDA: it reports our marker title once an Alt+Escape activates our window placed right behind the foreground.
+  async function startedDriver(options: {
+    initiallyOurs?: boolean;
+    altEscapeWorks?: boolean;
+    places?: PlaceResult[];
+    restoreFails?: boolean;
+    url?: string;
+    titles?: string[];
+    foreground?: () => Promise<PlaceResult>;
+    driverOptions?: { focusTimeoutMs?: number; waitForFocusTimeoutMs?: number };
+  }) {
     mocks.nvdaStart.mockResolvedValue(undefined);
     mocks.followerJoined.mockResolvedValueOnce(undefined);
     const { nvda } = await import("@guidepup/guidepup");
     const { NvdaDriver } = await import("./NvdaDriver.js");
+    const titles = options.titles ?? [];
+    const events: string[] = [];
     let marker = "";
-    let probes = 0;
+    let ours = options.initiallyOurs ?? false;
+    let behind = false;
+    mocks.foreground.mockReset();
+    mocks.foreground.mockImplementation(async () => {
+      events.push("place");
+      const result = options.foreground ? await options.foreground() : (options.places?.shift() ?? "behind");
+      behind = result === "behind";
+      return result;
+    });
     mocks.nvdaPerform.mockImplementation((command) => {
       if (command === nvda.keyboardCommands.reportTitle) {
-        probes++;
-        mocks.speech.push(options.findsWindow && probes > 1 ? `${marker} - Chromium` : "Other window");
-      }
+        events.push("reportTitle");
+        mocks.speech.push(titles.shift() ?? (ours ? `${marker} - Google Chrome for Testing` : "Other window"));
+      } else if (command === nvda.keyboardCommands.exitFocusMode) events.push("exitFocusMode");
+      else if (command === nvda.keyboardCommands.reportCurrentFocus) events.push("reportCurrentFocus");
+      else events.push("other");
       return Promise.resolve();
     });
-    mocks.nvdaPress.mockImplementation(() => {
-      mocks.speech.push("Fixture start");
+    mocks.nvdaPress.mockImplementation((key) => {
+      events.push(`press:${key}`);
+      if (key === "Alt+Escape") {
+        if (behind && options.altEscapeWorks !== false) ours = true;
+        behind = false;
+      } else mocks.speech.push("Fixture start");
       return Promise.resolve();
     });
     const evaluate = vi.fn((_fn: unknown, arg: unknown) => {
@@ -155,38 +225,263 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
       }
       return options.restoreFails ? Promise.reject(new Error("page closed")) : Promise.resolve(undefined);
     });
-    const page = { bringToFront: () => Promise.resolve(), url: () => options.url ?? "about:blank", evaluate };
-    const driver = new NvdaDriver();
+    const page = {
+      bringToFront: () => Promise.resolve(),
+      url: () => options.url ?? "about:blank",
+      evaluate,
+      waitForFunction: () => Promise.resolve(),
+    };
+    const driver = new NvdaDriver(options.driverOptions);
     await driver.start();
-    return { driver, evaluate, page: page as unknown as Page };
+    return { driver, evaluate, events, titles, page: page as unknown as Page, marker: () => marker };
   }
 
+  const altEscapes = (events: string[]) => events.filter((e) => e === "press:Alt+Escape").length;
+
+  it("confirms on the first probe without placing the window or pressing Alt+Escape", async () => {
+    const { driver, events, page } = await startedDriver({ initiallyOurs: true });
+    await driver.focusWebContent(page);
+    expect(events).toEqual(["reportTitle", "exitFocusMode", "press:Control+Home"]);
+    expect(mocks.foreground).not.toHaveBeenCalled();
+    await driver.stop();
+  });
+
+  it("places the window behind the foreground, presses Alt+Escape once, then leaves focus mode and goes to the top", async () => {
+    const { driver, events, page, marker } = await startedDriver({});
+    await driver.focusWebContent(page);
+    expect(events).toEqual(["reportTitle", "place", "press:Alt+Escape", "reportTitle", "exitFocusMode", "press:Control+Home"]);
+    expect(mocks.foreground).toHaveBeenCalledWith(marker(), 10_000);
+    expect(marker()).toMatch(/^Bell Tester [a-z]+ [a-z]+ [a-z]+$/);
+    await driver.stop();
+  });
+
+  it("when Windows already has our window in front, switches away, re-places, and switches back (2 presses)", async () => {
+    const { driver, events, page } = await startedDriver({ places: ["already-foreground", "behind"] });
+    await driver.focusWebContent(page);
+    expect(events).toEqual([
+      "reportTitle",
+      "place",
+      "press:Alt+Escape",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "exitFocusMode",
+      "press:Control+Home",
+    ]);
+    await driver.stop();
+  });
+
+  it("does not press a second Alt+Escape if the re-place does not report behind", async () => {
+    const { driver, events, page } = await startedDriver({
+      places: ["already-foreground", "already-foreground", "behind"],
+    });
+    await underFakeClock(() => driver.focusWebContent(page));
+    expect(events.slice(0, 4)).toEqual(["reportTitle", "place", "press:Alt+Escape", "place"]);
+    expect(events.slice(4, 7)).toEqual(["reportTitle", "reportTitle", "reportTitle"]);
+    await driver.stop();
+  });
+
+  it("probes up to 3 times after a switch and presses Escape only after confirmation", async () => {
+    const { driver, events, page } = await startedDriver({ titles: ["Other window", "", "Search"] });
+    await underFakeClock(() => driver.focusWebContent(page));
+    expect(events).toEqual([
+      "reportTitle",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "reportTitle",
+      "reportTitle",
+      "exitFocusMode",
+      "press:Control+Home",
+    ]);
+    await driver.stop();
+  });
+
+  it("retries placement while the window title has not propagated yet", async () => {
+    const { driver, events, page } = await startedDriver({ places: ["not-found", "not-found", "behind"] });
+    await underFakeClock(() => driver.focusWebContent(page));
+    expect(events).toEqual([
+      "reportTitle",
+      "place",
+      "place",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "exitFocusMode",
+      "press:Control+Home",
+    ]);
+    await driver.stop();
+  });
+
+  it("gives up after 3 not-found results and reports counts only", async () => {
+    const { driver, events, evaluate, page } = await startedDriver({ foreground: () => Promise.resolve("not-found") });
+    const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch(
+      /after 1 probes .*; pressed Alt\+Escape 0 times, window not found 3 times, unsafe foreground 0 times\.$/,
+    );
+    expect(events).toEqual(["reportTitle", "place", "place", "place"]);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    await driver.stop();
+  });
+
+  it("retries an unsafe foreground like not-found without pressing Alt+Escape for it", async () => {
+    const { driver, events, page } = await startedDriver({ places: ["unsafe-foreground", "not-found", "behind"] });
+    await underFakeClock(() => driver.focusWebContent(page));
+    expect(events).toEqual([
+      "reportTitle",
+      "place",
+      "place",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "exitFocusMode",
+      "press:Control+Home",
+    ]);
+    await driver.stop();
+  });
+
+  it("gives up after 3 unsafe-foreground results and reports counts only", async () => {
+    const { driver, events, page } = await startedDriver({ foreground: () => Promise.resolve("unsafe-foreground") });
+    const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch(/pressed Alt\+Escape 0 times, window not found 0 times, unsafe foreground 3 times\.$/);
+    expect(events).toEqual(["reportTitle", "place", "place", "place"]);
+    await driver.stop();
+  });
+
+  it("passes the remaining time to the helper, but never less than the 1s floor", async () => {
+    const waits = [2_000, 1_900, 0];
+    const { driver, page } = await startedDriver({
+      driverOptions: { focusTimeoutMs: 5_000 },
+      foreground: async () => {
+        await new Promise((resolve) => setTimeout(resolve, waits.shift()));
+        return "not-found";
+      },
+    });
+    await expect(underFakeClock(() => driver.focusWebContent(page))).rejects.toThrow(/window not found 3 times/);
+    // 5000 at start; 5000 - 2000 - 300 backoff; 5000 - 4200 - 600 backoff = 200, floored.
+    expect(mocks.foreground.mock.calls.map(([, timeoutMs]) => timeoutMs)).toEqual([5_000, 2_700, 1_000]);
+    await driver.stop();
+  });
+
+  it("skips the second place and second Alt+Escape once the deadline passes", async () => {
+    const { driver, events, page } = await startedDriver({
+      driverOptions: { focusTimeoutMs: 3_000 },
+      foreground: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2_999));
+        return "already-foreground";
+      },
+    });
+    const press = mocks.nvdaPress.getMockImplementation()!;
+    mocks.nvdaPress.mockImplementation(async (key) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return press(key);
+    });
+    await expect(underFakeClock(() => driver.focusWebContent(page))).rejects.toThrow(/pressed Alt\+Escape 1 times/);
+    expect(events).toEqual(["reportTitle", "place", "press:Alt+Escape", "reportTitle"]);
+    expect(mocks.foreground).toHaveBeenCalledTimes(1);
+    expect(mocks.foreground.mock.calls[0]?.[1]).toBe(3_000);
+    await driver.stop();
+  });
+
+  it("fails without retrying when several windows carry the marker title", async () => {
+    const { driver, events, evaluate, page } = await startedDriver({ foreground: () => Promise.resolve("multiple") });
+    const error = (await driver.focusWebContent(page).catch((e: unknown) => e)) as Error;
+    expect(error.message).toBe("More than one visible window has the test browser's marker title.");
+    expect(events).toEqual(["reportTitle", "place"]);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    await driver.stop();
+  });
+
+  it("does not retry helper failures and still restores the title", async () => {
+    const { driver, events, evaluate, page } = await startedDriver({
+      foreground: () => Promise.reject(new Error("Could not place the test browser behind the foreground window (code 4).")),
+    });
+    await expect(driver.focusWebContent(page)).rejects.toThrow("(code 4)");
+    expect(events).toEqual(["reportTitle", "place"]);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    await driver.stop();
+  });
+
+  it("caps Alt+Escape at 2 per attempt and 6 in total, and never leaves focus mode unconfirmed", async () => {
+    const cycle: PlaceResult[] = ["already-foreground", "behind"];
+    let calls = 0;
+    const { driver, events, page } = await startedDriver({
+      altEscapeWorks: false,
+      foreground: () => Promise.resolve(cycle[calls++ % 2]!),
+    });
+    const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
+    const attempt = ["place", "press:Alt+Escape", "place", "press:Alt+Escape", "reportTitle", "reportTitle", "reportTitle"];
+    expect(events).toEqual(["reportTitle", ...attempt, ...attempt, ...attempt]);
+    expect(altEscapes(events)).toBe(6);
+    expect(error.message).toMatch(
+      /after 10 probes .*; pressed Alt\+Escape 6 times, window not found 0 times, unsafe foreground 0 times\.$/,
+    );
+    expect(events).not.toContain("exitFocusMode");
+    expect(events).not.toContain("press:Control+Home");
+    await driver.stop();
+  });
+
+  it("presses Alt+Escape once per attempt on the behind path when NVDA never follows", async () => {
+    const { driver, events, page } = await startedDriver({ altEscapeWorks: false });
+    await expect(underFakeClock(() => driver.focusWebContent(page))).rejects.toThrow(/pressed Alt\+Escape 3 times/);
+    expect(mocks.foreground).toHaveBeenCalledTimes(3);
+    expect(altEscapes(events)).toBe(3);
+    await driver.stop();
+  });
+
+  it("stops at the wall-clock deadline even before the attempt cap", async () => {
+    const { driver, page } = await startedDriver({ driverOptions: { focusTimeoutMs: 0 } });
+    await expect(driver.focusWebContent(page)).rejects.toThrow(/after 1 probes in \d+s .*pressed Alt\+Escape 0 times/);
+    expect(mocks.foreground).not.toHaveBeenCalled();
+    await driver.stop();
+  });
+
+  it("reports probe class counts but never the titles NVDA spoke", async () => {
+    const { driver, page } = await startedDriver({
+      altEscapeWorks: false,
+      titles: ["", "Secret inbox - Google Chrome for Testing", "Private chat - Teams"],
+    });
+    const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain("(probes: empty=1, marker=0, ourBrowserOtherTitle=1, otherWindow=8)");
+    expect(error.message).not.toMatch(/Secret|inbox|Private|Teams|Other window/);
+    await driver.stop();
+  });
+
+  it("with BELL_A11Y_DEBUG_FOCUS=1 prints counts but never titles to stderr", async () => {
+    vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", "1");
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { driver, page } = await startedDriver({});
+    await driver.focusWebContent(page);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]?.[0]).toMatch(
+      /focused after 2 probes in \d+s \(probes: empty=0, marker=1, ourBrowserOtherTitle=0, otherWindow=1\); pressed Alt\+Escape 1 times, window not found 0 times, unsafe foreground 0 times$/,
+    );
+    expect(error.mock.calls[0]?.[0]).not.toMatch(/Other window|Bell Tester|Chrome/);
+    error.mockRestore();
+    vi.unstubAllEnvs();
+    await driver.stop();
+  });
+
   it("keeps reportTitle probes out of spokenLog()", async () => {
-    const { driver, page } = await startedDriver({ findsWindow: true });
+    const { driver, page } = await startedDriver({});
     await driver.focusWebContent(page);
     expect(await driver.spokenLog()).toEqual(["Fixture start"]);
     await driver.stop();
   });
 
   it("restores the title once more after a successful focus", async () => {
-    const { driver, evaluate, page } = await startedDriver({ findsWindow: true });
+    const { driver, evaluate, page } = await startedDriver({});
     await driver.focusWebContent(page);
     expect(evaluate).toHaveBeenCalledTimes(2);
     expect(evaluate.mock.calls[1]?.[1]).toEqual({ hadTitle: false, text: "" });
     await driver.stop();
   });
 
-  it("tries MAX_FOCUS_ATTEMPTS times even when every title is the same", async () => {
-    const { driver, page } = await startedDriver({ findsWindow: false });
-    await expect(driver.focusWebContent(page)).rejects.toThrow(/after 30 attempts/);
-    const { nvda } = await import("@guidepup/guidepup");
-    const probes = mocks.nvdaPerform.mock.calls.filter(([command]) => command === nvda.keyboardCommands.reportTitle);
-    expect(probes).toHaveLength(30);
-    await driver.stop();
-  });
-
   it("keeps query and fragment of http(s) URLs out of the focus error", async () => {
-    const { driver, page } = await startedDriver({ findsWindow: false, url: "https://x.test/p?token=secret#frag" });
+    const { driver, page } = await startedDriver({
+      url: "https://x.test/p?token=secret#frag",
+      driverOptions: { focusTimeoutMs: 0 },
+    });
     const error = (await driver.focusWebContent(page).catch((e: unknown) => e)) as Error;
     expect(error.message).toContain("https://x.test/p ");
     expect(error.message).not.toMatch(/secret|frag|token/);
@@ -194,7 +489,10 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
   });
 
   it("reports only the scheme of data: URLs in the focus error", async () => {
-    const { driver, page } = await startedDriver({ findsWindow: false, url: "data:text/html,<p>secret</p>" });
+    const { driver, page } = await startedDriver({
+      url: "data:text/html,<p>secret</p>",
+      driverOptions: { focusTimeoutMs: 0 },
+    });
     const error = (await driver.focusWebContent(page).catch((e: unknown) => e)) as Error;
     expect(error.message).toContain("for data: after");
     expect(error.message).not.toMatch(/secret|text\/html/);
@@ -202,36 +500,51 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
   });
 
   it("throws an AggregateError when focusing and restoring both fail", async () => {
-    const { driver, page } = await startedDriver({ findsWindow: false, restoreFails: true });
+    const { driver, page } = await startedDriver({ restoreFails: true, driverOptions: { focusTimeoutMs: 0 } });
     const error: unknown = await driver.focusWebContent(page).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(AggregateError);
     expect((error as AggregateError).errors.map((e: Error) => e.message)).toEqual([
-      expect.stringMatching(/could not focus/),
+      expect.stringMatching(/did not report the test browser window/),
       "page closed",
     ]);
     await driver.stop();
   });
 
   it("throws the restore error when focusing succeeded", async () => {
-    const { driver, page } = await startedDriver({ findsWindow: true, restoreFails: true });
+    const { driver, page } = await startedDriver({ restoreFails: true });
     await expect(driver.focusWebContent(page)).rejects.toThrow(/^page closed$/);
     await driver.stop();
   });
 
   it("waitForFocus skips the reportTitle reset after the final probe", async () => {
-    const { driver } = await startedDriver({ findsWindow: false });
-    await expect(driver.waitForFocus("Bell Tester amber")).rejects.toThrow(/after 20 attempts/);
+    const { driver } = await startedDriver({});
+    await expect(driver.waitForFocus("Bell Tester amber")).rejects.toThrow(/after 20 probes/);
     const { nvda } = await import("@guidepup/guidepup");
     const commands = mocks.nvdaPerform.mock.calls.map(([command]) => command);
     expect(commands.filter((c) => c === nvda.keyboardCommands.reportCurrentFocus)).toHaveLength(20);
     expect(commands.filter((c) => c === nvda.keyboardCommands.reportTitle)).toHaveLength(19);
     expect(commands.at(-1)).toBe(nvda.keyboardCommands.reportCurrentFocus);
+    expect(mocks.foreground).not.toHaveBeenCalled();
+    await driver.stop();
+  });
+
+  it("waitForFocus without a recovery never places the window or presses Alt+Escape, even when NVDA reports another window", async () => {
+    const { driver, page, titles } = await startedDriver({});
+    await driver.focusWebContent(page);
+    mocks.foreground.mockClear();
+    mocks.nvdaPress.mockClear();
+    titles.push(...Array<string>(20).fill("Search"));
+    const error = (await driver.waitForFocus("Bell Tester amber").catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch(/after 20 probes in \d+s \(probes: [^)]*\)\.$/);
+    expect(error.message).not.toContain("Search");
+    expect(mocks.foreground).not.toHaveBeenCalled();
+    expect(mocks.nvdaPress).not.toHaveBeenCalled();
     await driver.stop();
   });
 });
 
 describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus", () => {
-  async function startedDriver(reports: string[]) {
+  async function startedDriver(reports: string[], driverOptions?: { waitForFocusTimeoutMs?: number }) {
     mocks.nvdaStart.mockResolvedValue(undefined);
     mocks.followerJoined.mockResolvedValueOnce(undefined);
     const { nvda } = await import("@guidepup/guidepup");
@@ -240,7 +553,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus", () => {
       if (command === nvda.keyboardCommands.reportCurrentFocus) mocks.speech.push(reports.shift() ?? "Old focus");
       return Promise.resolve();
     });
-    const driver = new NvdaDriver();
+    const driver = new NvdaDriver(driverOptions);
     await driver.start();
     return { driver, nvda };
   }
@@ -258,13 +571,191 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus", () => {
     await driver.stop();
   });
 
-  it("fails after capped attempts without echoing what NVDA spoke", async () => {
+  it("fails after capped probes without echoing what NVDA spoke", async () => {
     const { driver, nvda } = await startedDriver([]);
     const error = (await driver.waitForFocus("Bell Tester amber").catch((e: unknown) => e)) as Error;
-    expect(error.message).toMatch(/did not report focus .* after 20 attempts/);
+    expect(error.message).toMatch(/did not report focus .* after 20 probes/);
+    expect(error.message).toContain("(probes: empty=0, marker=0, ourBrowserOtherTitle=0, otherWindow=20)");
     expect(error.message).not.toContain("Old focus");
     const probes = mocks.nvdaPerform.mock.calls.filter(([command]) => command === nvda.keyboardCommands.reportCurrentFocus);
     expect(probes).toHaveLength(20);
+    await driver.stop();
+  });
+
+  it("stops at the wall-clock deadline even before the attempt cap", async () => {
+    const { driver } = await startedDriver([], { waitForFocusTimeoutMs: 0 });
+    await expect(driver.waitForFocus("Bell Tester amber")).rejects.toThrow(/after 1 probes in \d+s/);
+    await driver.stop();
+  });
+});
+
+describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery", () => {
+  const FOCUS_MARKER = "Bell Tester amber birch cobalt";
+
+  // Simulates NVDA after another window stole the foreground: focus/title probes report that window until we switch back.
+  async function startedDriver(options: {
+    places?: PlaceResult[];
+    altEscapeWorks?: boolean;
+    stolenAgainAfterRefocus?: boolean;
+    focusSpeech?: (state: { ours: boolean; refocused: boolean }) => string;
+    titleWhenOurs?: string;
+    initiallyOurs?: boolean;
+  }) {
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    mocks.followerJoined.mockResolvedValueOnce(undefined);
+    const { nvda } = await import("@guidepup/guidepup");
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+    const events: string[] = [];
+    const state = { ours: options.initiallyOurs ?? false, refocused: false };
+    let behind = false;
+    let windowMarker = "";
+    mocks.foreground.mockReset();
+    mocks.foreground.mockImplementation(() => {
+      events.push("place");
+      const result = options.places?.shift() ?? "behind";
+      behind = result === "behind";
+      return Promise.resolve(result);
+    });
+    mocks.nvdaPerform.mockImplementation((command) => {
+      if (command === nvda.keyboardCommands.reportCurrentFocus) {
+        events.push("reportCurrentFocus");
+        const fallback = state.ours && state.refocused ? `${FOCUS_MARKER} grouping` : "Search edit";
+        mocks.speech.push(options.focusSpeech?.(state) ?? fallback);
+      } else if (command === nvda.keyboardCommands.reportTitle) {
+        events.push("reportTitle");
+        const ourTitle = windowMarker || (options.titleWhenOurs ?? "Fixture");
+        mocks.speech.push(state.ours ? `${ourTitle} - Google Chrome for Testing` : "Inbox - Outlook");
+      } else events.push("other");
+      return Promise.resolve();
+    });
+    mocks.nvdaPress.mockImplementation((key) => {
+      events.push(`press:${key}`);
+      if (key === "Alt+Escape") state.ours = behind && options.altEscapeWorks !== false;
+      behind = false;
+      return Promise.resolve();
+    });
+    const evaluate = vi.fn((_fn: unknown, arg: unknown) => {
+      if (typeof arg === "string") {
+        windowMarker = arg;
+        return Promise.resolve({ hadTitle: true, text: "Fixture" });
+      }
+      windowMarker = "";
+      return Promise.resolve(undefined);
+    });
+    const page = {
+      bringToFront: vi.fn(() => Promise.resolve()),
+      url: () => "about:blank",
+      evaluate,
+      waitForFunction: () => Promise.resolve(),
+    };
+    const refocus = vi.fn(() => {
+      events.push("refocus");
+      state.refocused = true;
+      if (options.stolenAgainAfterRefocus) state.ours = false;
+      return Promise.resolve();
+    });
+    const driver = new NvdaDriver();
+    await driver.start();
+    return { driver, events, evaluate, page, recovery: { page: page as unknown as Page, refocus } };
+  }
+
+  const pressedKeys = () => mocks.nvdaPress.mock.calls.map(([key]) => key);
+
+  it("brings the browser back once with one Alt+Escape, re-focuses the sentinel, then finds the marker", async () => {
+    const { driver, events, evaluate, page, recovery } = await startedDriver({});
+    await driver.waitForFocus(FOCUS_MARKER, recovery);
+    expect(page.bringToFront).toHaveBeenCalledTimes(1);
+    expect(page.bringToFront.mock.invocationCallOrder[0]).toBeLessThan(mocks.foreground.mock.invocationCallOrder[0]!);
+    expect(events).toEqual([
+      "reportCurrentFocus",
+      "reportTitle",
+      "reportTitle",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "refocus",
+      "reportCurrentFocus",
+    ]);
+    expect(mocks.foreground).toHaveBeenCalledTimes(1);
+    expect(mocks.foreground.mock.calls[0]?.[0]).toMatch(/^Bell Tester [a-z]+ [a-z]+ [a-z]+$/);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(evaluate.mock.calls[1]?.[1]).toEqual({ hadTitle: true, text: "Fixture" });
+    expect(pressedKeys()).toEqual(["Alt+Escape"]);
+    expect(await driver.spokenLog()).toEqual([]);
+    await driver.stop();
+  });
+
+  it("when Windows already has our window in front, switches away, re-places, and switches back (2 presses)", async () => {
+    const { driver, events, recovery } = await startedDriver({ places: ["already-foreground", "behind"] });
+    await driver.waitForFocus(FOCUS_MARKER, recovery);
+    expect(events.slice(2)).toEqual([
+      "reportTitle",
+      "place",
+      "press:Alt+Escape",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "refocus",
+      "reportCurrentFocus",
+    ]);
+    expect(pressedKeys()).toEqual(["Alt+Escape", "Alt+Escape"]);
+    expect(recovery.refocus).toHaveBeenCalledTimes(1);
+    await driver.stop();
+  });
+
+  it("recovers at most once and reports counts only, mentioning the recovery", async () => {
+    const { driver, recovery } = await startedDriver({ stolenAgainAfterRefocus: true });
+    const error = (await driver.waitForFocus(FOCUS_MARKER, recovery).catch((e: unknown) => e)) as Error;
+    expect(mocks.foreground).toHaveBeenCalledTimes(1);
+    expect(recovery.refocus).toHaveBeenCalledTimes(1);
+    expect(pressedKeys()).toEqual(["Alt+Escape"]);
+    expect(error.message).toMatch(
+      /after 21 probes in \d+s \(probes: empty=0, marker=0, ourBrowserOtherTitle=0, otherWindow=21\); recovery attempted once: browser window confirmed, pressed Alt\+Escape 1 times, window not found 0 times, unsafe foreground 0 times\.$/,
+    );
+    expect(error.message).not.toMatch(/Search|Inbox|Outlook|Fixture|Bell Tester/);
+    await driver.stop();
+  });
+
+  it("stops without re-focusing when the browser window cannot be confirmed", async () => {
+    const { driver, events, recovery } = await startedDriver({ altEscapeWorks: false });
+    const error = (await underFakeClock(() => driver.waitForFocus(FOCUS_MARKER, recovery)).catch((e: unknown) => e)) as Error;
+    expect(recovery.refocus).not.toHaveBeenCalled();
+    expect(events.filter((e) => e === "reportCurrentFocus")).toHaveLength(1);
+    expect(error.message).toMatch(
+      /after 1 probes .*; recovery attempted once: browser window not confirmed, pressed Alt\+Escape 3 times, window not found 0 times, unsafe foreground 0 times\.$/,
+    );
+    expect(error.message).not.toMatch(/Search|Inbox|Outlook/);
+    await driver.stop();
+  });
+
+  it.each([
+    ["the title is our browser", { initiallyOurs: true }],
+    ["the focus report is our browser window", { focusSpeech: () => "Fixture - Google Chrome for Testing" }],
+  ])("never recovers when %s", async (_case, options) => {
+    const { driver, recovery } = await startedDriver(options);
+    await expect(driver.waitForFocus(FOCUS_MARKER, recovery)).rejects.toThrow(/after 20 probes .*\)\.$/);
+    expect(mocks.foreground).not.toHaveBeenCalled();
+    expect(mocks.nvdaPress).not.toHaveBeenCalled();
+    expect(recovery.refocus).not.toHaveBeenCalled();
+    await driver.stop();
+  });
+
+  it("never recovers when the marker is reported on the first probe", async () => {
+    const { driver, events, recovery } = await startedDriver({ focusSpeech: () => `${FOCUS_MARKER} grouping` });
+    await driver.waitForFocus(FOCUS_MARKER, recovery);
+    expect(events).toEqual(["reportCurrentFocus"]);
+    expect(mocks.foreground).not.toHaveBeenCalled();
+    expect(recovery.refocus).not.toHaveBeenCalled();
+    await driver.stop();
+  });
+
+  it("never presses Escape or leaves focus mode, with or without recovery", async () => {
+    const { nvda } = await import("@guidepup/guidepup");
+    const { driver, recovery } = await startedDriver({ stolenAgainAfterRefocus: true });
+    await driver.waitForFocus(FOCUS_MARKER, recovery).catch(() => undefined);
+    await driver.waitForFocus(FOCUS_MARKER).catch(() => undefined);
+    expect(pressedKeys().filter((key) => key !== "Alt+Escape")).toEqual([]);
+    expect(mocks.nvdaPerform.mock.calls.map(([command]) => command)).not.toContain(nvda.keyboardCommands.exitFocusMode);
     await driver.stop();
   });
 });

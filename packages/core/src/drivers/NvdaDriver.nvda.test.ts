@@ -1,6 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { matchExpectation, type SpeechExpectation } from "../speech/matchExpectation.js";
+import { nvdaTestTimeout, useNvdaHarness } from "../testing/nvdaTestHarness.js";
 import { NvdaDriver } from "./NvdaDriver.js";
 
 // 1x1 transparent PNG so the image renders without network access.
@@ -28,7 +29,7 @@ const HTML = `<!doctype html>
 </body>
 </html>`;
 
-const driver = new NvdaDriver();
+const driver = useNvdaHarness("all").driver();
 let browser: Browser | undefined;
 let page: Page;
 
@@ -45,7 +46,7 @@ beforeAll(async () => {
   await driver.start();
   await driver.focusWebContent(page);
   expect(await page.title()).toBe("Bell A11y NVDA driver fixture");
-});
+}, nvdaTestTimeout({ workMs: 15_000 }));
 
 afterAll(async () => {
   try {
@@ -116,7 +117,7 @@ describe("NvdaDriver", () => {
   });
 
   // Runs last: it moves NVDA to another window.
-  it("focusWebContent works on a page without <title> and removes the marker title", async () => {
+  it("focusWebContent works on a page without <title> and removes the marker title", { timeout: nvdaTestTimeout({ workMs: 10_000 }) }, async () => {
     const untitled = await browser!.newPage();
     try {
       await untitled.setContent("<!doctype html><html lang=\"en\"><body><p>Untitled start</p></body></html>");
