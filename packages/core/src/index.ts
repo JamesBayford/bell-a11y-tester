@@ -4,6 +4,7 @@ export * from "./ax/selector.js";
 export * from "./ax/snippet.js";
 export * from "./checks/headings.js";
 export * from "./checks/issue.js";
+export * from "./checks/landmarks.js";
 export * from "./drivers/NvdaDriver.js";
 export * from "./drivers/ScreenReaderDriver.js";
 export * from "./nvda/loopbackRelay.js";
