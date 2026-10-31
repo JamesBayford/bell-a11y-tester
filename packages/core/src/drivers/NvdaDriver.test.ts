@@ -360,15 +360,18 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.stop();
   });
 
+  const PANEL_HINT = " A system panel such as Windows Search or Start may be open; close it and retry.";
+
   it.each([
-    ["top-after-null", "foreground null 3 times, foreground topmost 0 times"],
-    ["top-after-topmost", "foreground null 0 times, foreground topmost 3 times"],
+    ["top-after-null", "foreground null 3 times, foreground topmost 0 times."],
+    ["top-after-topmost", `foreground null 0 times, foreground topmost 3 times.${PANEL_HINT}`],
   ] as const)("keeps the 3-attempt cap when every place returns %s and reports separate counts", async (placed, counts) => {
     const { driver, events, page } = await startedDriver({ altEscapeWorks: false, foreground: () => Promise.resolve(placed) });
     const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
     expect(mocks.foreground).toHaveBeenCalledTimes(3);
     expect(altEscapes(events)).toBe(3);
-    expect(error.message).toMatch(new RegExp(`pressed Alt\\+Escape 3 times, window not found 0 times, ${counts}\\.$`));
+    expect(error.message.endsWith(`pressed Alt+Escape 3 times, window not found 0 times, ${counts}`)).toBe(true);
+    expect(error.message.includes("system panel")).toBe(placed === "top-after-topmost");
     expect(events).not.toContain("exitFocusMode");
     await driver.stop();
   });
@@ -762,6 +765,22 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
       /after 1 probes .*; recovery attempted once: browser window not confirmed, pressed Alt\+Escape 3 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
     );
     expect(error.message).not.toMatch(/Search|Inbox|Outlook/);
+    await driver.stop();
+  });
+
+  it("adds the system panel hint when recovery fails with a topmost foreground", async () => {
+    const { driver, recovery } = await startedDriver({
+      altEscapeWorks: false,
+      places: ["top-after-topmost", "top-after-topmost", "top-after-topmost"],
+    });
+    const error = (await underFakeClock(() => driver.waitForFocus(FOCUS_MARKER, recovery)).catch((e: unknown) => e)) as Error;
+    expect(recovery.refocus).not.toHaveBeenCalled();
+    expect(
+      error.message.endsWith(
+        "browser window not confirmed, pressed Alt+Escape 3 times, window not found 0 times, foreground null 0 times, " +
+          "foreground topmost 3 times. A system panel such as Windows Search or Start may be open; close it and retry.",
+      ),
+    ).toBe(true);
     await driver.stop();
   });
 

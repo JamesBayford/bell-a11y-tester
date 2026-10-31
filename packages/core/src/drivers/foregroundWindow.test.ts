@@ -148,7 +148,7 @@ describe("activateWindow", () => {
       "if (count == 0) return 2;",
       "if (count > 1) return 3;",
       "if (IsIconic(found)) ShowWindow(found, SW_RESTORE);",
-      "TapAlt();",
+      "TapKey(VK_MENU);",
       "SetForegroundWindow(found);",
       "if (GetForegroundWindow() == found) return 0;",
       "return 5;",
@@ -174,10 +174,9 @@ describe("activateWindow", () => {
     expect(script).toContain("static readonly int[] MODIFIER_VKS = { 0x10, 0x11, 0x12, 0x5B, 0x5C };");
     expect(script).toContain("if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;");
     const block = [
-      "    if (IsIconic(found)) ShowWindow(found, SW_RESTORE);",
       "    // Alt with a held modifier is a shortcut (Alt+Shift switches EN-CA/FR-CA layouts), so skip the tap.",
       "    if (!AnyModifierHeld()) {",
-      "      TapAlt();",
+      "      TapKey(VK_MENU);",
       "      // Let the Alt key-up reach the old foreground window, not Chrome (where it opens the menu).",
       "      Thread.Sleep(50);",
       "    }",
@@ -186,7 +185,46 @@ describe("activateWindow", () => {
       "      if (GetForegroundWindow() == found) return 0;",
     ].join("\n");
     expect(script).toContain(block);
-    expect(script.split("TapAlt();")).toHaveLength(2);
+    expect(script.split("TapKey(VK_MENU);")).toHaveLength(2);
+  });
+
+  it("recognises Windows Search, Start and shell flyouts by process name and CoreWindow class", async () => {
+    exitWith(0);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER);
+    const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
+    expect(script).toContain(
+      'static readonly string[] SHELL_FLYOUT_PROCESSES = { "SearchHost", "SearchApp", "StartMenuExperienceHost", "ShellExperienceHost" };',
+    );
+    expect(script).toContain('if (className.ToString() != "Windows.UI.Core.CoreWindow") return false;');
+    expect(script).toContain("GetWindowThreadProcessId(hWnd, out pid);");
+    expect(script).toContain("System.Diagnostics.Process.GetProcessById((int)pid)");
+    expect(script).toContain("} catch {\n      return false;\n    }");
+  });
+
+  it("sends Escape only to a shell flyout, never while a modifier is held, and returns 6 if the flyout stays", async () => {
+    exitWith(0);
+    const { activateWindow } = await import("./foregroundWindow.js");
+    await activateWindow(MARKER);
+    const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
+    const block = [
+      "    if (IsIconic(found)) ShowWindow(found, SW_RESTORE);",
+      "    IntPtr flyout = GetForegroundWindow();",
+      "    if (IsShellFlyout(flyout)) {",
+      "      // Escape with a held modifier is a shortcut too, so only report the flyout.",
+      "      if (AnyModifierHeld()) return 6;",
+      "      // The process lookup takes a moment; never let Escape reach a window that took over meanwhile.",
+      "      if (GetForegroundWindow() == flyout) TapKey(VK_ESCAPE);",
+      "      for (int i = 0; i < 10 && IsShellFlyout(GetForegroundWindow()); i++) Thread.Sleep(50);",
+      "      if (IsShellFlyout(GetForegroundWindow())) return 6;",
+      "    }",
+      "    // Alt with a held modifier is a shortcut (Alt+Shift switches EN-CA/FR-CA layouts), so skip the tap.",
+    ].join("\n");
+    expect(script).toContain(block);
+    expect(script).toContain("const ushort VK_ESCAPE = 0x1B;");
+    expect(script.split("TapKey(VK_ESCAPE);")).toHaveLength(2);
+    expect(script.split("VK_ESCAPE")).toHaveLength(3);
+    expect(script.indexOf("if (AnyModifierHeld()) return 6;")).toBeLessThan(script.indexOf("TapKey(VK_ESCAPE);"));
   });
 
   it("sleeps between the Alt tap and SetForegroundWindow so the key-up reaches the old foreground window", async () => {
@@ -194,7 +232,7 @@ describe("activateWindow", () => {
     const { activateWindow } = await import("./foregroundWindow.js");
     await activateWindow(MARKER);
     const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
-    const tap = script.indexOf("TapAlt();");
+    const tap = script.indexOf("TapKey(VK_MENU);");
     const sleep = script.indexOf("Thread.Sleep(50);", tap);
     expect(tap).toBeGreaterThan(0);
     expect(sleep).toBeGreaterThan(tap);
@@ -213,6 +251,7 @@ describe("activateWindow", () => {
     [0, "activated"],
     [2, "not-found"],
     [3, "multiple"],
+    [6, "shell-flyout"],
     [5, "failed"],
     [1, "failed"],
   ])("maps exit code %i to %s", async (code, expected) => {

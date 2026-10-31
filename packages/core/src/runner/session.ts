@@ -422,12 +422,13 @@ function countMatches(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
-// Best effort: only throws if the marker title is left on the page; focusWebContent recovers a missed activation.
+// Best effort, except for an open shell flyout (NVDA cannot work then) or a marker title left on the page.
 async function activateBrowserWindow(page: Page, headless: boolean): Promise<void> {
   // A headless browser has no OS window.
   if (headless || platform() !== "win32") return;
   let result = "not-found" as ActivateResult | "error";
   let attempts = 0;
+  let shellFlyout = false;
   const marker = uniqueMarker();
   try {
     await withMarkerTitle(
@@ -437,13 +438,14 @@ async function activateBrowserWindow(page: Page, headless: boolean): Promise<voi
           if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
           attempts++;
           result = await activateWindow(m);
+          shellFlyout = result === "shell-flyout";
           if (result !== "not-found") return;
         }
       },
       marker,
     );
   } catch {
-    result = "error";
+    if (!shellFlyout) result = "error";
     // A dead page is surfaced later by focusWebContent.
     if ((await page.title().catch(() => undefined)) === marker) {
       throw new Error("withSession: could not restore the page title after window activation.");
@@ -453,6 +455,11 @@ async function activateBrowserWindow(page: Page, headless: boolean): Promise<voi
     if (process.env.BELL_A11Y_DEBUG_FOCUS === "1") {
       console.error(`withSession activateBrowserWindow result=${result} attempts=${attempts}`);
     }
+  }
+  if (shellFlyout) {
+    throw new Error(
+      "withSession: Windows Search, Start or another system panel is open and keeps the browser from coming to the front. Close it and try again.",
+    );
   }
 }
 

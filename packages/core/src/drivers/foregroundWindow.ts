@@ -101,12 +101,13 @@ export async function placeBehindForeground(titlePrefix: string, timeoutMs = FOR
   }
 }
 
-export type ActivateResult = "activated" | "not-found" | "multiple" | "failed";
+export type ActivateResult = "activated" | "not-found" | "multiple" | "shell-flyout" | "failed";
 
 // Exit 0 means "activated"; 5 (not foreground after 1s) and every other failure mean "failed".
 const ACTIVATE_EXIT_RESULTS = new Map<number, ActivateResult>([
   [2, "not-found"],
   [3, "multiple"],
+  [6, "shell-flyout"],
 ]);
 
 // Only used while NVDA is NOT running: NVDA ignores foreground changes it didn't cause, and the foreground lock needs the Alt tap.
@@ -128,6 +129,8 @@ public static class BellA11yActivate {
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
   [DllImport("user32.dll")] static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
   [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
   // MOUSEINPUT is the largest member, so it sets the size SendInput expects.
@@ -137,15 +140,38 @@ public static class BellA11yActivate {
   const uint INPUT_KEYBOARD = 1;
   const uint KEYEVENTF_KEYUP = 0x0002;
   const ushort VK_MENU = 0x12;
+  const ushort VK_ESCAPE = 0x1B;
 
-  static void TapAlt() {
+  static void TapKey(ushort vk) {
     INPUT[] inputs = new INPUT[2];
     inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].u.ki.wVk = VK_MENU;
+    inputs[0].u.ki.wVk = vk;
     inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].u.ki.wVk = VK_MENU;
+    inputs[1].u.ki.wVk = vk;
     inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  // Windows Search, Start and Action Center/quick settings: topmost panels that keep the foreground.
+  static readonly string[] SHELL_FLYOUT_PROCESSES = { "SearchHost", "SearchApp", "StartMenuExperienceHost", "ShellExperienceHost" };
+
+  static bool IsShellFlyout(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return false;
+    StringBuilder className = new StringBuilder(256);
+    GetClassName(hWnd, className, className.Capacity);
+    if (className.ToString() != "Windows.UI.Core.CoreWindow") return false;
+    uint pid;
+    GetWindowThreadProcessId(hWnd, out pid);
+    try {
+      using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById((int)pid)) {
+        foreach (string name in SHELL_FLYOUT_PROCESSES) {
+          if (String.Equals(process.ProcessName, name, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
   }
 
   // Shift, Ctrl, Alt, left Win, right Win.
@@ -172,9 +198,18 @@ public static class BellA11yActivate {
     if (count == 0) return 2;
     if (count > 1) return 3;
     if (IsIconic(found)) ShowWindow(found, SW_RESTORE);
+    IntPtr flyout = GetForegroundWindow();
+    if (IsShellFlyout(flyout)) {
+      // Escape with a held modifier is a shortcut too, so only report the flyout.
+      if (AnyModifierHeld()) return 6;
+      // The process lookup takes a moment; never let Escape reach a window that took over meanwhile.
+      if (GetForegroundWindow() == flyout) TapKey(VK_ESCAPE);
+      for (int i = 0; i < 10 && IsShellFlyout(GetForegroundWindow()); i++) Thread.Sleep(50);
+      if (IsShellFlyout(GetForegroundWindow())) return 6;
+    }
     // Alt with a held modifier is a shortcut (Alt+Shift switches EN-CA/FR-CA layouts), so skip the tap.
     if (!AnyModifierHeld()) {
-      TapAlt();
+      TapKey(VK_MENU);
       // Let the Alt key-up reach the old foreground window, not Chrome (where it opens the menu).
       Thread.Sleep(50);
     }

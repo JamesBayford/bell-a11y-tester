@@ -816,6 +816,29 @@ describe("withSession window activation", () => {
     expect(title).toBe("Tile");
   });
 
+  it("fails clearly without retrying or starting the driver when a shell flyout keeps the foreground, after restoring the title", async () => {
+    let titleAtClose: string | undefined;
+    mocks.activate.mockImplementation(async () => {
+      const browser = browsers[0]!;
+      const page = browser.contexts()[0]!.pages()[0]!;
+      const close = browser.close.bind(browser);
+      vi.spyOn(browser, "close").mockImplementation(async (options) => {
+        titleAtClose = await page.title();
+        return close(options);
+      });
+      return "shell-flyout";
+    });
+    const error = await withSession(headed(), async () => "ok").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      "withSession: Windows Search, Start or another system panel is open and keeps the browser from coming to the front. Close it and try again.",
+    );
+    expect(mocks.activate).toHaveBeenCalledTimes(1);
+    expect(log).toEqual(["browserClosed"]);
+    expect(titleAtClose).toBe("Tile");
+    expect(String(error)).not.toContain(mocks.activate.mock.calls[0]![0]);
+  });
+
   it("is skipped on non-Windows platforms", async () => {
     mocks.platform.mockReturnValue("linux");
     await withSession(headed(), async () => undefined);
@@ -895,6 +918,16 @@ describe("withSession window activation", () => {
       await expect(withSession(headed(), async () => undefined)).rejects.toThrow(/could not restore the page title/);
       const lines = error.mock.calls.map((args) => args.join(" "));
       expect(lines).toEqual(["withSession activateBrowserWindow result=error attempts=1"]);
+      expect(lines.join("\n")).not.toContain(mocks.activate.mock.calls[0]![0]);
+    });
+
+    it("with BELL_A11Y_DEBUG_FOCUS=1 reports result=shell-flyout before failing on an open system panel", async () => {
+      vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", "1");
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      mocks.activate.mockResolvedValue("shell-flyout");
+      await expect(withSession(headed(), async () => undefined)).rejects.toThrow(/system panel is open/);
+      const lines = error.mock.calls.map((args) => args.join(" "));
+      expect(lines).toEqual(["withSession activateBrowserWindow result=shell-flyout attempts=1"]);
       expect(lines.join("\n")).not.toContain(mocks.activate.mock.calls[0]![0]);
     });
 

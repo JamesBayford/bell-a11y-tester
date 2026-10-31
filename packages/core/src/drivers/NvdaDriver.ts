@@ -121,6 +121,9 @@ function switchSummary({ presses, notFound, foregroundNull, foregroundTopmost }:
   );
 }
 
+const topmostHint = ({ foregroundTopmost }: WindowConfirmation): string =>
+  foregroundTopmost > 0 ? " A system panel such as Windows Search or Start may be open; close it and retry." : "";
+
 const isReordered = (placed: PlaceResult) =>
   placed === "behind" || placed === "top-after-null" || placed === "top-after-topmost";
 
@@ -300,7 +303,7 @@ export class NvdaDriver implements ScreenReaderDriver {
       const switches = switchSummary(confirmation);
       if (!confirmed) {
         throw new Error(
-          `NVDA did not report the test browser window for ${redactUrl(page.url())} ${probeSummary(classes, startedAt)}; ${switches}.`,
+          `NVDA did not report the test browser window for ${redactUrl(page.url())} ${probeSummary(classes, startedAt)}; ${switches}.${topmostHint(confirmation)}`,
         );
       }
       debugFocus(`focusWebContent focused ${probeSummary(classes, startedAt)}; ${switches}`);
@@ -317,6 +320,7 @@ export class NvdaDriver implements ScreenReaderDriver {
     let probeLimit = MAX_FOCUS_PROBES;
     let mustProbe = true;
     let recovered = "";
+    let hint = "";
     const classes: ProbeClass[] = [];
     while (classes.length < probeLimit && (mustProbe || Date.now() < deadline)) {
       mustProbe = false;
@@ -341,7 +345,10 @@ export class NvdaDriver implements ScreenReaderDriver {
           recovered =
             `; recovery attempted once: browser window ${confirmed ? "confirmed" : "not confirmed"}, ` +
             switchSummary(confirmation);
-          if (!confirmed) break;
+          if (!confirmed) {
+            hint = topmostHint(confirmation);
+            break;
+          }
           await recovery.refocus();
           // Recovery time and probes do not count against the post-recovery probe budget.
           deadline += Date.now() - recoveryStartedAt;
@@ -350,7 +357,7 @@ export class NvdaDriver implements ScreenReaderDriver {
         }
       }
     }
-    throw new Error(`NVDA did not report focus on the expected element ${probeSummary(classes, startedAt)}${recovered}.`);
+    throw new Error(`NVDA did not report focus on the expected element ${probeSummary(classes, startedAt)}${recovered}.${hint}`);
   }
 
   async #bringBrowserBack(relay: LoopbackRelay, page: Page): Promise<WindowConfirmation> {
