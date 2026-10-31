@@ -72,6 +72,8 @@ export interface Issue {
   transcriptRefs: readonly number[];
   /** Relative to the report directory. */
   screenshotPath?: string;
+  /** Deque rule documentation; axe issues only. */
+  helpUrl?: string;
 }
 
 export interface CheckResult {

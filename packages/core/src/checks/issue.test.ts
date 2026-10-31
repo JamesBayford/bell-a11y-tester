@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ElementExpectation } from "../ax/buildExpectations.js";
-import { elementRef, makeIssue } from "./issue.js";
+import { getRule } from "../rules/rules.js";
+import { elementRef, makeIssue, makeIssueFromRule } from "./issue.js";
 
 const base = { stepsToReproduce: ["Open the page"], transcriptRefs: [0] };
 const element = { selector: "#plans", html: "<h2 id=\"plans\">", name: "Our  Plans", role: "heading" };
@@ -51,6 +52,29 @@ describe("makeIssue", () => {
     const b = makeIssue("heading-no-h1", { ...base, message: "two" });
     expect(a.fingerprint).toBe(b.fingerprint);
     expect(makeIssue("heading-descriptive", { ...base, message: "one" }).fingerprint).not.toBe(a.fingerprint);
+  });
+});
+
+describe("makeIssueFromRule", () => {
+  it("produces the same issue as makeIssue for a catalogued rule", () => {
+    const fields = { ...base, message: "m", element };
+    expect(makeIssueFromRule(getRule("heading-empty"), fields)).toEqual(makeIssue("heading-empty", fields));
+  });
+
+  it("uses the given rule for run-time rules not in the catalogue", () => {
+    const rule = {
+      id: "axe/image-alt",
+      checkId: "axe" as const,
+      title: "Images must have alternative text",
+      outcome: "fail" as const,
+      severity: "critical" as const,
+      wcag: ["1.1.1" as const],
+      fix: "Add alt text",
+    };
+    const issue = makeIssueFromRule(rule, { ...base, message: "m", element });
+    expect(issue).toMatchObject({ ruleId: "axe/image-alt", checkId: "axe", outcome: "fail", severity: "critical", wcag: ["1.1.1"] });
+    expect(issue.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    expect(issue.fingerprint).not.toBe(makeIssue("heading-empty", { ...base, message: "m", element }).fingerprint);
   });
 });
 

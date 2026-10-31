@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ElementExpectation } from "../ax/buildExpectations.js";
 import { getRule } from "../rules/rules.js";
-import type { ElementRef, Issue } from "../types.js";
+import type { ElementRef, Issue, RuleDef } from "../types.js";
 
 export interface IssueFields {
   message: string;
@@ -22,14 +22,18 @@ function fingerprint(ruleId: string, element: ElementRef | undefined): string {
 }
 
 export function makeIssue(ruleId: string, fields: IssueFields): Issue {
-  const rule = getRule(ruleId);
+  return makeIssueFromRule(getRule(ruleId), fields);
+}
+
+/** For rules built at run time (e.g. axe) that are not in the static catalogue. */
+export function makeIssueFromRule(rule: RuleDef, fields: IssueFields): Issue {
   return {
-    ruleId,
+    ruleId: rule.id,
     checkId: rule.checkId,
     outcome: rule.outcome,
     severity: rule.severity,
     wcag: rule.wcag,
-    fingerprint: fingerprint(ruleId, fields.element),
+    fingerprint: fingerprint(rule.id, fields.element),
     ...fields,
   };
 }
