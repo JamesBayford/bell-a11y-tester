@@ -195,7 +195,7 @@ export const RULES: readonly RuleDef[] = [
     outcome: "advisory",
     severity: "serious",
     wcag: [],
-    fix: "Update or remove links whose target returns HTTP 400+ or cannot be reached.",
+    fix: "Update or remove links whose target returns HTTP 400+ or cannot be reached (401/403 are listed separately as needing sign-in).",
   },
   {
     id: "link-fragment-target-missing",
