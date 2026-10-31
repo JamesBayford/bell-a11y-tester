@@ -322,11 +322,31 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.stop();
   });
 
+  it("retries placement without Alt+Escape after a shell flyout and counts it as system panel", async () => {
+    vi.stubEnv("BELL_A11Y_DEBUG_FOCUS", "1");
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { driver, events, page } = await startedDriver({ places: ["shell-flyout", "behind"] });
+    await underFakeClock(() => driver.focusWebContent(page));
+    expect(events).toEqual([
+      "reportTitle",
+      "place",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "exitFocusMode",
+      "press:Control+Home",
+    ]);
+    expect(error.mock.calls[0]?.[0]).toMatch(/pressed Alt\+Escape 1 times, .*foreground topmost 0 times, system panel 1 times$/);
+    error.mockRestore();
+    vi.unstubAllEnvs();
+    await driver.stop();
+  });
+
   it("gives up after 3 not-found results and reports counts only", async () => {
     const { driver, events, evaluate, page } = await startedDriver({ foreground: () => Promise.resolve("not-found") });
     const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
     expect(error.message).toMatch(
-      /after 1 probes .*; pressed Alt\+Escape 0 times, window not found 3 times, foreground null 0 times, foreground topmost 0 times\.$/,
+      /after 1 probes .*; pressed Alt\+Escape 0 times, window not found 3 times, foreground null 0 times, foreground topmost 0 times, system panel 0 times\.$/,
     );
     expect(events).toEqual(["reportTitle", "place", "place", "place"]);
     expect(evaluate).toHaveBeenCalledTimes(2);
@@ -363,15 +383,15 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
   const PANEL_HINT = " A system panel such as Windows Search or Start may be open; close it and retry.";
 
   it.each([
-    ["top-after-null", "foreground null 3 times, foreground topmost 0 times."],
-    ["top-after-topmost", `foreground null 0 times, foreground topmost 3 times.${PANEL_HINT}`],
+    ["top-after-null", "foreground null 3 times, foreground topmost 0 times, system panel 0 times."],
+    ["top-after-topmost", `foreground null 0 times, foreground topmost 3 times, system panel 0 times.${PANEL_HINT}`],
   ] as const)("keeps the 3-attempt cap when every place returns %s and reports separate counts", async (placed, counts) => {
     const { driver, events, page } = await startedDriver({ altEscapeWorks: false, foreground: () => Promise.resolve(placed) });
     const error = (await underFakeClock(() => driver.focusWebContent(page)).catch((e: unknown) => e)) as Error;
     expect(mocks.foreground).toHaveBeenCalledTimes(3);
     expect(altEscapes(events)).toBe(3);
     expect(error.message.endsWith(`pressed Alt+Escape 3 times, window not found 0 times, ${counts}`)).toBe(true);
-    expect(error.message.includes("system panel")).toBe(placed === "top-after-topmost");
+    expect(error.message.includes(PANEL_HINT)).toBe(placed === "top-after-topmost");
     expect(events).not.toContain("exitFocusMode");
     await driver.stop();
   });
@@ -442,7 +462,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     expect(events).toEqual(["reportTitle", ...attempt, ...attempt, ...attempt]);
     expect(altEscapes(events)).toBe(6);
     expect(error.message).toMatch(
-      /after 10 probes .*; pressed Alt\+Escape 6 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
+      /after 10 probes .*; pressed Alt\+Escape 6 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times, system panel 0 times\.$/,
     );
     expect(events).not.toContain("exitFocusMode");
     expect(events).not.toContain("press:Control+Home");
@@ -482,7 +502,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.focusWebContent(page);
     expect(error).toHaveBeenCalledTimes(1);
     expect(error.mock.calls[0]?.[0]).toMatch(
-      /focused after 2 probes in \d+s \(probes: empty=0, marker=1, ourBrowserOtherTitle=0, otherWindow=1\); pressed Alt\+Escape 1 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times$/,
+      /focused after 2 probes in \d+s \(probes: empty=0, marker=1, ourBrowserOtherTitle=0, otherWindow=1\); pressed Alt\+Escape 1 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times, system panel 0 times$/,
     );
     expect(error.mock.calls[0]?.[0]).not.toMatch(/Other window|Bell Tester|Chrome/);
     error.mockRestore();
@@ -750,7 +770,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     expect(recovery.refocus).toHaveBeenCalledTimes(1);
     expect(pressedKeys()).toEqual(["Alt+Escape"]);
     expect(error.message).toMatch(
-      /after 21 probes in \d+s \(probes: empty=0, marker=0, ourBrowserOtherTitle=0, otherWindow=21\); recovery attempted once: browser window confirmed, pressed Alt\+Escape 1 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
+      /after 21 probes in \d+s \(probes: empty=0, marker=0, ourBrowserOtherTitle=0, otherWindow=21\); recovery attempted once: browser window confirmed, pressed Alt\+Escape 1 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times, system panel 0 times\.$/,
     );
     expect(error.message).not.toMatch(/Search|Inbox|Outlook|Fixture|Bell Tester/);
     await driver.stop();
@@ -762,7 +782,7 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     expect(recovery.refocus).not.toHaveBeenCalled();
     expect(events.filter((e) => e === "reportCurrentFocus")).toHaveLength(1);
     expect(error.message).toMatch(
-      /after 1 probes .*; recovery attempted once: browser window not confirmed, pressed Alt\+Escape 3 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times\.$/,
+      /after 1 probes .*; recovery attempted once: browser window not confirmed, pressed Alt\+Escape 3 times, window not found 0 times, foreground null 0 times, foreground topmost 0 times, system panel 0 times\.$/,
     );
     expect(error.message).not.toMatch(/Search|Inbox|Outlook/);
     await driver.stop();
@@ -778,7 +798,41 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     expect(
       error.message.endsWith(
         "browser window not confirmed, pressed Alt+Escape 3 times, window not found 0 times, foreground null 0 times, " +
-          "foreground topmost 3 times. A system panel such as Windows Search or Start may be open; close it and retry.",
+          "foreground topmost 3 times, system panel 0 times. A system panel such as Windows Search or Start may be open; close it and retry.",
+      ),
+    ).toBe(true);
+    await driver.stop();
+  });
+
+  it("retries without Alt+Escape when a shell flyout stays in front, then recovers on the next attempt", async () => {
+    const { driver, events, recovery } = await startedDriver({ places: ["shell-flyout", "behind"] });
+    await underFakeClock(() => driver.waitForFocus(FOCUS_MARKER, recovery));
+    expect(events.slice(2)).toEqual([
+      "reportTitle",
+      "place",
+      "place",
+      "press:Alt+Escape",
+      "reportTitle",
+      "refocus",
+      "reportCurrentFocus",
+    ]);
+    expect(pressedKeys()).toEqual(["Alt+Escape"]);
+    expect(recovery.refocus).toHaveBeenCalledTimes(1);
+    await driver.stop();
+  });
+
+  it("counts shell flyouts as system panel and adds the hint when only flyouts were seen", async () => {
+    const { driver, recovery } = await startedDriver({
+      altEscapeWorks: false,
+      places: ["shell-flyout", "behind", "behind"],
+    });
+    const error = (await underFakeClock(() => driver.waitForFocus(FOCUS_MARKER, recovery)).catch((e: unknown) => e)) as Error;
+    expect(recovery.refocus).not.toHaveBeenCalled();
+    expect(pressedKeys()).toEqual(["Alt+Escape", "Alt+Escape"]);
+    expect(
+      error.message.endsWith(
+        "browser window not confirmed, pressed Alt+Escape 2 times, window not found 0 times, foreground null 0 times, " +
+          "foreground topmost 0 times, system panel 1 times. A system panel such as Windows Search or Start may be open; close it and retry.",
       ),
     ).toBe(true);
     await driver.stop();

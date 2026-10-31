@@ -37,7 +37,7 @@ describe("placeBehindForeground", () => {
     expect(options.windowsHide).toBe(true);
   });
 
-  it("only reorders behind the foreground window and never activates or injects input", async () => {
+  it("only reorders behind the foreground window, never activates, and injects no key but the flyout Escape", async () => {
     exitWith(0);
     const { placeBehindForeground } = await import("./foregroundWindow.js");
     await placeBehindForeground(MARKER);
@@ -45,7 +45,34 @@ describe("placeBehindForeground", () => {
     expect(script).toContain("if (foreground == found) return 10;");
     expect(script).toContain("SetWindowPos(found, foreground, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) ? 0 : 4");
     expect(script).toContain("const uint SWP_NOACTIVATE = 0x0010;");
-    expect(script).not.toMatch(/SetForegroundWindow|SendInput|ShowWindow|SW_MINIMIZE|keybd_event/);
+    expect(script).not.toMatch(/SetForegroundWindow|ShowWindow|SW_MINIMIZE|keybd_event|VK_MENU/);
+    // TapKey's declaration and the single Escape call.
+    expect(script.split("TapKey(")).toHaveLength(3);
+    expect(script.split("TapKey(VK_ESCAPE);")).toHaveLength(2);
+  });
+
+  it("dismisses a shell flyout with one guarded Escape before the foreground checks and returns 13 if it stays", async () => {
+    exitWith(0);
+    const { placeBehindForeground } = await import("./foregroundWindow.js");
+    await placeBehindForeground(MARKER);
+    const script = mocks.execFile.mock.calls[0]![1].at(-1)!;
+    const block = [
+      "    IntPtr foreground = GetForegroundWindow();",
+      "    if (IsShellFlyout(foreground)) {",
+      "      if (AnyModifierHeld()) return 13;",
+      "      // NVDA may consume this injected Escape; then the panel stays and we return 13.",
+      "      if (GetForegroundWindow() == foreground) TapKey(VK_ESCAPE);",
+      "      for (int i = 0; i < 10 && IsShellFlyout(GetForegroundWindow()); i++) Thread.Sleep(50);",
+      "      foreground = GetForegroundWindow();",
+      "      if (IsShellFlyout(foreground)) return 13;",
+      "    }",
+      "    if (foreground == found) return 10;",
+    ].join("\n");
+    expect(script).toContain(block);
+    expect(script).toContain("using System.Threading;");
+    expect(script.indexOf("if (AnyModifierHeld()) return 13;")).toBeLessThan(script.indexOf("TapKey(VK_ESCAPE);"));
+    expect(script.indexOf(block)).toBeLessThan(script.indexOf("if (foreground == IntPtr.Zero) return RaiseToTop"));
+    expect(script.indexOf(block)).toBeLessThan(script.indexOf("& WS_EX_TOPMOST) != 0) return RaiseToTop"));
   });
 
   it("raises to HWND_TOP without activating when the foreground is null or topmost, never using a topmost anchor", async () => {
@@ -92,6 +119,7 @@ describe("placeBehindForeground", () => {
     [10, "already-foreground"],
     [11, "top-after-null"],
     [12, "top-after-topmost"],
+    [13, "shell-flyout"],
   ])("maps exit code %i to %s", async (code, expected) => {
     exitWith(code);
     const { placeBehindForeground } = await import("./foregroundWindow.js");
@@ -118,6 +146,24 @@ describe("placeBehindForeground", () => {
     const { placeBehindForeground } = await import("./foregroundWindow.js");
     await expect(placeBehindForeground("")).rejects.toThrow(/non-empty/);
     expect(mocks.execFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("SHELL_FLYOUT_CS", () => {
+  it("is embedded exactly once in each script", async () => {
+    exitWith(0);
+    const { activateWindow, placeBehindForeground, SHELL_FLYOUT_CS } = await import("./foregroundWindow.js");
+    await placeBehindForeground(MARKER);
+    await activateWindow(MARKER);
+    const scripts = mocks.execFile.mock.calls.map(([, args]) => args.at(-1)!);
+    expect(scripts).toHaveLength(2);
+    expect(SHELL_FLYOUT_CS).toContain("static bool IsShellFlyout(IntPtr hWnd) {");
+    expect(SHELL_FLYOUT_CS).toContain("static bool AnyModifierHeld() {");
+    expect(SHELL_FLYOUT_CS).toContain("static void TapKey(ushort vk) {");
+    for (const script of scripts) {
+      expect(script.split(SHELL_FLYOUT_CS)).toHaveLength(2);
+      expect(script.split("static bool IsShellFlyout(")).toHaveLength(2);
+    }
   });
 });
 

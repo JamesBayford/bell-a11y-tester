@@ -103,6 +103,7 @@ interface WindowConfirmation {
   notFound: number;
   foregroundNull: number;
   foregroundTopmost: number;
+  shellFlyout: number;
 }
 
 const noConfirmation = (): WindowConfirmation => ({
@@ -112,17 +113,20 @@ const noConfirmation = (): WindowConfirmation => ({
   notFound: 0,
   foregroundNull: 0,
   foregroundTopmost: 0,
+  shellFlyout: 0,
 });
 
-function switchSummary({ presses, notFound, foregroundNull, foregroundTopmost }: WindowConfirmation): string {
+function switchSummary({ presses, notFound, foregroundNull, foregroundTopmost, shellFlyout }: WindowConfirmation): string {
   return (
     `pressed Alt+Escape ${presses} times, window not found ${notFound} times, ` +
-    `foreground null ${foregroundNull} times, foreground topmost ${foregroundTopmost} times`
+    `foreground null ${foregroundNull} times, foreground topmost ${foregroundTopmost} times, system panel ${shellFlyout} times`
   );
 }
 
-const topmostHint = ({ foregroundTopmost }: WindowConfirmation): string =>
-  foregroundTopmost > 0 ? " A system panel such as Windows Search or Start may be open; close it and retry." : "";
+const topmostHint = ({ foregroundTopmost, shellFlyout }: WindowConfirmation): string =>
+  foregroundTopmost > 0 || shellFlyout > 0
+    ? " A system panel such as Windows Search or Start may be open; close it and retry."
+    : "";
 
 const isReordered = (placed: PlaceResult) =>
   placed === "behind" || placed === "top-after-null" || placed === "top-after-topmost";
@@ -144,6 +148,7 @@ async function foregroundAndConfirm(relay: LoopbackRelay, marker: string, deadli
     if (placed === "not-found") result.notFound++;
     if (placed === "top-after-null") result.foregroundNull++;
     if (placed === "top-after-topmost") result.foregroundTopmost++;
+    if (placed === "shell-flyout") result.shellFlyout++;
     return placed;
   };
   // NVDA only follows foreground switches caused by its own key presses.
@@ -155,7 +160,7 @@ async function foregroundAndConfirm(relay: LoopbackRelay, marker: string, deadli
   if (await probe()) return result;
   for (let attempt = 1; attempt <= MAX_FOREGROUND_ATTEMPTS && Date.now() < deadline; attempt++) {
     const placed = await place();
-    if (placed === "not-found") {
+    if (placed === "not-found" || placed === "shell-flyout") {
       await sleep(Math.min(NOT_FOUND_RETRY_MS * attempt, Math.max(0, deadline - Date.now())));
       continue;
     }
