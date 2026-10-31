@@ -11,6 +11,7 @@ export * from "./checks/tabOrder.js";
 export * from "./drivers/NvdaDriver.js";
 export * from "./drivers/ScreenReaderDriver.js";
 export * from "./nvda/loopbackRelay.js";
+export * from "./report/screenshots.js";
 export * from "./rules/rules.js";
 export * from "./runner/session.js";
 export * from "./speech/matchExpectation.js";
