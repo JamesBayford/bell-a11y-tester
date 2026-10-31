@@ -235,7 +235,8 @@ describe("withSession navigation", () => {
     const error = await withSession(opts({ url: `http://127.0.0.1:${port}/?token=secret` }), async () => undefined).catch(
       (e: unknown) => e,
     );
-    expect(String(error)).toContain(`http://127.0.0.1:${port}/ failed (net::ERR_CONNECTION_REFUSED)`);
+    // Another test file's server may grab the freed port, so accept any network error.
+    expect(String(error)).toMatch(new RegExp(`http://127\\.0\\.0\\.1:${port}/ failed \\(net::ERR_[A-Z_]+\\)`));
     expect(String(error)).not.toContain("secret");
   });
 
