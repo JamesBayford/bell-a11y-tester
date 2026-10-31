@@ -1,6 +1,7 @@
 import { buildExpectations, type ElementExpectation } from "../ax/buildExpectations.js";
 import type { FocusState, Session } from "../runner/session.js";
 import { matchExpectation } from "../speech/matchExpectation.js";
+import { NVDA_STATES } from "../speech/nvdaVocab.en.js";
 import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js";
 import { findPositiveTabindex, findUnfocusableClickables, WIDGET_ROLES } from "./focusScans.js";
 import { elementRef, makeIssue } from "./issue.js";
@@ -8,6 +9,8 @@ import { elementRef, makeIssue } from "./issue.js";
 export interface TabOrderOptions {
   /** Default 150. */
   maxStops?: number;
+  /** Default true: retrace a complete Tab walk with Shift+Tab. */
+  reverse?: boolean;
 }
 
 const CHECK_ID = "tabOrder" as const;
@@ -16,6 +19,8 @@ const TRAP_PRESSES = 3;
 const MAX_COMPOUND_STOPS = 20;
 const MAX_REBUILDS = 5;
 const LEFT_PAGE = "(left the page)";
+const LEFT_SCOPE = "(left the section)";
+const REVERSE_START = "Reverse walk with Shift+Tab";
 const HIDDEN_EXPECTED = "not focusable (hidden from screen readers)";
 const LOOP_END = "Tab cycles through a loop; the rest of the page was not reached";
 const MODAL_RELEASED = "Focus contained in modal dialog; Escape released it";
@@ -25,9 +30,22 @@ const MAX_POSITIVE_TABINDEX = 10;
 const MAX_UNFOCUSABLE = 20;
 // Elements whose Chromium-internal AX roles mapRole drops; a missing expectation there is not a missing role.
 const INTERNAL_TAGS = new Set(["iframe", "frame", "object", "embed", "video", "audio", "canvas"]);
-// focus-state-not-announced and focus-reverse-mismatch: 1.7c-2b.
+// States that change and that users rely on; haspopup, current, required, invalid, readonly... are not checked.
+const STATE_FAMILIES = new Set(["expanded", "checked", "pressed", "selected"]);
+// NVDA speaks "not checked" only on checkable roles (processAndLabelStates._processNegativeStates).
+const CHECKABLE_ROLES = new Set(["checkbox", "radio", "menuitemcheckbox", "menuitemradio", "switch"]);
+// First NVDA label per state, e.g. "expanded=false" -> "collapsed" (reversed so the first label wins).
+const STATE_LABELS = new Map(Object.entries(NVDA_STATES).reverse().map(([label, state]) => [state, label] as const));
 
 type Rect = NonNullable<FocusState["rect"]>;
+
+interface StateGap {
+  families: string[];
+  /** NVDA wording of the missing states. */
+  expected: string;
+  /** NVDA wording of the states that were spoken, or "no state". */
+  actual: string;
+}
 
 interface Finding {
   ruleId: string;
@@ -41,13 +59,72 @@ interface Finding {
   escapeTried?: boolean;
   /** focus-order-visual-mismatch: selector of the stop focus came from. */
   previous?: string;
+  /** focus-state-not-announced. */
+  states?: StateGap;
 }
 
 const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : "");
 const hasName = (e: ElementExpectation) => e.name.trim() !== "";
 const expectedText = (e: ElementExpectation) => `${e.role} ${e.name.trim()}`.trim();
-const announces = (phrases: string[], e: ElementExpectation) =>
-  phrases.some((p) => matchExpectation(p, hasName(e) ? { name: e.name, role: e.role } : { role: e.role }).ok);
+const speechWant = (e: ElementExpectation) => (hasName(e) ? { name: e.name, role: e.role } : { role: e.role });
+const announces = (phrases: string[], e: ElementExpectation) => phrases.some((p) => matchExpectation(p, speechWant(e)).ok);
+
+const stateLabel = (state: string, role: string) => {
+  if (role === "switch" && state === "checked=true") return "on";
+  if (role === "switch" && state === "checked=false") return "off";
+  return STATE_LABELS.get(state) ?? state;
+};
+
+// pressed only on toggle buttons, and not mixed until NVDA's wording is verified live;
+// buildExpectations already drops the selected states NVDA does not speak.
+function requiredStates(e: ElementExpectation): string[] {
+  return e.states.filter((s) => {
+    const [family = "", value] = s.split("=");
+    if (!STATE_FAMILIES.has(family)) return false;
+    if (family === "checked" && value === "false") return CHECKABLE_ROLES.has(e.role);
+    if (family === "pressed") return e.role === "button" && value !== "mixed";
+    return family !== "selected" || value === "true";
+  });
+}
+
+// Only called when name and role are announced, so that phrase's remaining mismatches are states.
+function stateGap(phrases: string[], e: ElementExpectation): StateGap | undefined {
+  const states = requiredStates(e);
+  if (states.length === 0) return undefined;
+  const want = speechWant(e);
+  // NVDA can split one announcement across utterances, e.g. a state spoken after the name and role.
+  const candidates = phrases.length > 1 ? [...phrases, phrases.join(", ")] : phrases;
+  if (candidates.some((p) => matchExpectation(p, { ...want, states }).ok)) return undefined;
+  const phrase = candidates.find((p) => matchExpectation(p, want).ok) ?? "";
+  const missing = matchExpectation(phrase, { ...want, states }).mismatches.filter((m) => m.field === "state");
+  const said = missing[0]?.actual ?? "(none)";
+  return {
+    families: [...new Set(missing.map((m) => m.expected.split("=")[0] ?? m.expected))],
+    expected: missing.map((m) => stateLabel(m.expected, e.role)).join(", "),
+    actual: said === "(none)" ? "no state" : said.split(", ").map((s) => stateLabel(s, e.role)).join(", "),
+  };
+}
+
+function reverseMismatch(where: string, from: string, actual: string, expected: string, element: ElementRef, index: number): Issue {
+  const moved =
+    actual === LEFT_PAGE
+      ? `leaves the page instead of going to ${expected}`
+      : actual === LEFT_SCOPE
+        ? `leaves the section instead of going to ${expected}`
+        : `goes to ${actual} instead of ${expected}`;
+  return makeIssue("focus-reverse-mismatch", {
+    message: `Shift+Tab from ${from} ${moved}.`,
+    element,
+    expected,
+    actual,
+    stepsToReproduce: [
+      "Open the page in Chrome with NVDA running",
+      `Press Control+Home, then Tab from the start of ${where} until focus reaches ${from}`,
+      `Press Shift+Tab: focus ${moved}`,
+    ],
+    transcriptRefs: [index],
+  });
+}
 
 // Entirely above the previous stop (1px tolerance for touching, sub-pixel boxes) while sharing part of its horizontal range.
 const isAbove = (cur: Rect, prev: Rect) =>
@@ -68,6 +145,15 @@ function rulesFor(state: FocusState, e: ElementExpectation | undefined): string[
 
 function describeFinding(f: Finding): { message: string; expected: string; actual: string; line: string } {
   const at = `Tab stop ${f.stop}`;
+  if (f.states !== undefined) {
+    const { families, expected, actual } = f.states;
+    return {
+      message: `${at} is a ${f.expectation?.role ?? "control"} whose ${families.join(" and ")} ${families.length > 1 ? "states are" : "state is"} not announced.`,
+      expected,
+      actual,
+      line: `NVDA does not say '${expected}'`,
+    };
+  }
   switch (f.ruleId) {
     case "focus-hidden-element":
       return {
@@ -124,12 +210,22 @@ function describeFinding(f: Finding): { message: string; expected: string; actua
   }
 }
 
-async function check(session: Session, transcript: TranscriptStep[], maxStops: number): Promise<Issue[]> {
+async function check(session: Session, transcript: TranscriptStep[], maxStops: number, reverse: boolean): Promise<Issue[]> {
   const { page, driver, scope } = session;
   const expectations = async () =>
     new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
   let bySelector = await expectations();
   let rebuilds = 0;
+  const lookup = async (selector: string) => {
+    let e = bySelector.get(selector);
+    if (e === undefined && rebuilds < MAX_REBUILDS) {
+      rebuilds++;
+      bySelector = await expectations();
+      e = bySelector.get(selector);
+    }
+    return e;
+  };
+  const where = scope === undefined ? "the page" : `the section matching "${scope}"`;
   const findings = new Map<string, Finding>();
   const note = (ruleId: string, id: number, finding: Omit<Finding, "ruleId" | "refs">, refs: number[]) => {
     const key = `${ruleId}\n${id}`;
@@ -180,6 +276,8 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     findUnfocusableClickables(page, scope, MAX_UNFOCUSABLE),
   );
   await scanned("resting focus styles", async () => {
+    // A resting pointer would hover page elements in the baseline.
+    await page.mouse.move(0, 0).catch(() => undefined);
     await session.captureFocusBaseline();
     return [];
   });
@@ -195,6 +293,8 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
   let run: number[] = [];
   let compoundRun = 0;
   let leftPage = false;
+  // Stops walked when Tab left the page or scope; undefined if the walk ended any other way.
+  let walked: number | undefined;
   const order: number[] = [];
   const firstVisit = new Map<number, { index: number; order: number; finding: Omit<Finding, "ruleId" | "refs"> }>();
   for (let stop = 1; ; stop++) {
@@ -208,6 +308,7 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     const { id, selector } = state;
     if (state.atStart || !state.inScope || id === undefined || selector === undefined) {
       leftPage = state.atStart;
+      walked = stop - 1;
       push({ action: "Tab", spoken: state.atStart ? LEFT_PAGE : spoken, result: "info" });
       break;
     }
@@ -242,21 +343,27 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
       break;
     }
 
-    let e = bySelector.get(selector);
-    if (e === undefined && rebuilds < MAX_REBUILDS) {
-      rebuilds++;
-      bySelector = await expectations();
-      e = bySelector.get(selector);
-    }
+    const e = await lookup(selector);
     const element = e === undefined ? { selector, html: state.html ?? "" } : elementRef(e);
+    const hidden = state.hidden || e?.hidden === true;
+    const spokenOk = e !== undefined && !hidden && announces(phrases, e);
     const index = push(
-      state.hidden || e?.hidden === true
+      hidden
         ? { action: "Tab", spoken, element, expected: HIDDEN_EXPECTED, result: "info" }
         : e === undefined
           ? { action: "Tab", spoken, result: "info" }
-          : { action: "Tab", spoken, element, expected: expectedText(e), result: announces(phrases, e) ? "pass" : "fail" },
+          : { action: "Tab", spoken, element, expected: expectedText(e), result: spokenOk ? "pass" : "fail" },
     );
     for (const ruleId of rulesFor(state, e)) note(ruleId, id, { element, expectation: e, stop }, [index]);
+    // A missing name or role is already a failed step; the state is only judged once both are spoken.
+    let gap = e !== undefined && spokenOk ? stateGap(phrases, e) : undefined;
+    if (gap !== undefined) {
+      // States can change on focus (menus, tabs selected on focus, hydration), so also judge the current states.
+      bySelector = await expectations();
+      const current = bySelector.get(selector);
+      if (current !== undefined) gap = stateGap(phrases, current);
+    }
+    if (gap !== undefined) note("focus-state-not-announced", id, { element, expectation: e, stop, states: gap }, [index]);
     if (state.indicator === "unknown") unknownIndicators.add(id);
     const { rect } = state;
     if (!state.pinned && rect !== undefined && rect.width > 0 && rect.height > 0) {
@@ -298,7 +405,66 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     end(`Focus visibility could not be determined for ${n} ${n === 1 ? "stop" : "stops"} (needs manual review)`);
   }
 
-  const where = scope === undefined ? "the page" : `the section matching "${scope}"`;
+  // Retraces the forward order from its last stop; returns the first mismatch, if any.
+  const reverseWalk = async (stops: number): Promise<Issue | undefined> => {
+    end(REVERSE_START);
+    // Leaves NVDA in browse mode at the top, so its Shift+Tab override defers to the focus set below.
+    await driver.focusWebContent(page);
+    leftPage = false;
+    const forward = order.flatMap((stopId) => {
+      const visit = firstVisit.get(stopId);
+      return visit === undefined ? [] : [{ id: stopId, element: visit.finding.element }];
+    });
+    let from = forward.at(-1);
+    if (from === undefined || !(await session.focusStop(from.id))) {
+      throw new Error("the last Tab stop is no longer on the page");
+    }
+    const cap = Math.min(stops + 2, maxStops);
+    let presses = 0;
+    for (const expected of forward.slice(0, -1).reverse()) {
+      const target = expected.element.selector;
+      for (;;) {
+        if (presses++ >= cap) {
+          end(`Reverse walk stopped after ${cap} Shift+Tab presses`);
+          return undefined;
+        }
+        const spoken = (await driver.press("Shift+Tab")).join(" | ");
+        const state = await session.focusState();
+        const { id, selector } = state;
+        if (state.atStart || !state.inScope || id === undefined || selector === undefined) {
+          leftPage = state.atStart;
+          const actual = state.atStart ? LEFT_PAGE : LEFT_SCOPE;
+          const index = push({ action: "Shift+Tab", spoken: state.atStart ? LEFT_PAGE : spoken, expected: target, result: "info" });
+          return reverseMismatch(where, from.element.selector, actual, target, from.element, index);
+        }
+        if (state.compound) {
+          push({ action: "Shift+Tab", spoken, result: "info" });
+          continue;
+        }
+        if (id === expected.id) {
+          push({ action: "Shift+Tab", spoken, element: expected.element, expected: target, result: "pass" });
+          break;
+        }
+        const e = await lookup(selector);
+        const element = e === undefined ? { selector, html: state.html ?? "" } : elementRef(e);
+        const index = push({ action: "Shift+Tab", spoken, element, expected: target, result: "info" });
+        return reverseMismatch(where, from.element.selector, selector, target, element, index);
+      }
+      from = expected;
+    }
+    return undefined;
+  };
+  const reverseIssues: Issue[] = [];
+  if (reverse && walked !== undefined && order.length >= 2) {
+    try {
+      const issue = await reverseWalk(walked);
+      if (issue !== undefined) reverseIssues.push(issue);
+    } catch (error) {
+      const reason = firstLine(error);
+      end(reason === "" ? "Reverse walk stopped" : `Reverse walk stopped: ${reason}`);
+    }
+  }
+
   const walkIssues = [...findings.values()].map((f) => {
     const { message, expected, actual, line } = describeFinding(f);
     return makeIssue(f.ruleId, {
@@ -348,7 +514,7 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
       transcriptRefs: [],
     }),
   );
-  const issues = [...walkIssues, ...positiveIssues, ...clickableIssues];
+  const issues = [...walkIssues, ...reverseIssues, ...positiveIssues, ...clickableIssues];
   for (const issue of issues) {
     if (issue.outcome !== "fail") continue;
     for (const ref of issue.transcriptRefs) {
@@ -374,7 +540,7 @@ export async function runTabOrderCheck(session: Session, opts: TabOrderOptions =
   }
   const transcript: TranscriptStep[] = [];
   try {
-    const issues = await check(session, transcript, maxStops);
+    const issues = await check(session, transcript, maxStops, opts.reverse ?? true);
     return { checkId: CHECK_ID, status: "completed", transcript, issues };
   } catch (error) {
     // First line only, so stacks or quoted page text never reach the report.

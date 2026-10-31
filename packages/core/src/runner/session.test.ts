@@ -771,6 +771,20 @@ describe("Session", () => {
       expect((await s.focusState(a.id)).prevRect).toBeUndefined();
     });
   });
+
+  it("focusStop focuses the element of an earlier FocusState id, and is false for an unknown or removed one", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent('<!doctype html><html lang="en"><body><button id="a">A</button><button id="b">B</button></body></html>');
+      await s.page.focus("#a");
+      const { id } = await s.focusState();
+      await s.page.focus("#b");
+      expect(await s.focusStop(id ?? -1)).toBe(true);
+      expect((await s.focusState()).selector).toBe("#a");
+      expect(await s.focusStop(-1)).toBe(false);
+      await s.page.evaluate(() => document.getElementById("a")?.remove());
+      expect(await s.focusStop(id ?? -1)).toBe(false);
+    });
+  });
 });
 
 describe("withSession window activation", () => {

@@ -204,6 +204,10 @@ function announcementBlock(tokens: Token[], [i, j]: [number, number], wantRole: 
   if (r !== undefined && r < i && isLink(tokens[r])) {
     while (kinds[start - 1] === "attr") start--;
   }
+  // NVDA speaks a combo box's value between its role and its states ("Province, combo box, Ontario, collapsed").
+  if (r !== undefined && r >= j && satisfiesRole(tokens[r], "combobox") && kinds[r + 1] === "text" && kinds[r + 2] === "attr") {
+    end = r + 1;
+  }
   while (kinds[end + 1] === "attr") end++;
   return [...tokens.slice(start, i), ...tokens.slice(j, end + 1)];
 }

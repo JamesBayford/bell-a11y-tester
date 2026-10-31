@@ -177,6 +177,17 @@ describe("matchExpectation: role/states/level must share the name's announcement
     expect(matchExpectation("Pixel 10, graphic, heading, level 3", heading).ok).toBe(false);
     expect(matchExpectation("Pixel 10, link, list, level 3", { name: "Pixel 10", role: "list" }).ok).toBe(false);
   });
+
+  // Real NVDA 2026.2 phrase for a native <select>: the value sits between the role and its states.
+  it("a combo box's value between its role and states does not cut the block", () => {
+    const province = { name: "Province", role: "combobox", states: ["expanded=false"] };
+    expect(matchExpectation("Province, combo box, Ontario, collapsed", province)).toEqual({ ok: true, mismatches: [] });
+    expect(matchExpectation("Province, button, Ontario, collapsed", { name: "Province", role: "button", states: ["collapsed"] }).ok).toBe(false);
+    expect(matchExpectation("Province, combo box, Ontario, Quebec, collapsed", province).ok).toBe(false);
+    const notes = { name: "Province", role: "combobox", states: ["expanded=false", "required"] };
+    expect(matchExpectation("Province, combo box, collapsed, Notes, required", notes).ok).toBe(false);
+    expect(matchExpectation("combo box, collapsed, Province, Notes, required", notes).ok).toBe(false);
+  });
 });
 
 describe("matchExpectation: symbols NVDA speaks as words", () => {

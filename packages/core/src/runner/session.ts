@@ -71,6 +71,8 @@ export interface Session {
   captureFocusBaseline(): Promise<void>;
   /** The deep (shadow-piercing) focused element; prevId is an earlier FocusState id to re-measure. */
   focusState(prevId?: number): Promise<FocusState>;
+  /** Moves DOM focus to the element of an earlier FocusState id; false if it is gone or did not take focus. */
+  focusStop(id: number): Promise<boolean>;
 }
 
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
@@ -525,6 +527,18 @@ function createSession(page: Page, driver: ScreenReaderDriver, scope: string | u
     async focusState(prevId?: number) {
       const args = JSON.stringify([scope ?? null, SENTINEL_TAG, prevId ?? null]);
       return (await page.evaluate(`(${FOCUS_STATE_FN}).apply(null, ${args})`)) as FocusState;
+    },
+    async focusStop(id: number) {
+      return page.evaluate((stopId) => {
+        const registry = (window as unknown as { __bellA11yElements?: Map<number, { deref(): Element | undefined }> })
+          .__bellA11yElements;
+        const el = registry?.get(stopId)?.deref();
+        if (!(el instanceof HTMLElement || el instanceof SVGElement) || !el.isConnected) return false;
+        el.focus();
+        let active = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        return active === el;
+      }, id);
     },
   };
 }

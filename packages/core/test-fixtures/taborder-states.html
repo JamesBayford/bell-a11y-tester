@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tab order states fixture</title></head>
+<body>
+  <main>
+    <h1>Plan options</h1>
+    <!-- Disclosure, collapsed. -->
+    <button id="details" type="button" aria-expanded="false" aria-controls="details-panel">Plan details</button>
+    <div id="details-panel" hidden><p>Unlimited data in Canada.</p></div>
+    <!-- Disclosure opened by script on load; aria-expanded follows the panel. -->
+    <button id="faq" type="button" aria-expanded="false" aria-controls="faq-panel">FAQ</button>
+    <div id="faq-panel" hidden><p>Plans renew monthly.</p></div>
+    <label><input id="autopay" type="checkbox"> Autopay</label>
+    <button id="paperless" type="button" aria-pressed="true">Paperless billing</button>
+    <button id="captions" type="button" aria-pressed="false">Captions</button>
+    <button id="roaming" type="button" role="switch" aria-checked="false">Roaming</button>
+    <label for="province">Province</label>
+    <select id="province"><option>Ontario</option><option>Quebec</option></select>
+    <label for="city">City</label>
+    <input id="city" type="text" role="combobox" aria-expanded="false" aria-controls="city-list" aria-autocomplete="list">
+    <ul id="city-list" role="listbox" aria-label="Cities" hidden></ul>
+    <!-- Only the checked radio is a Tab stop. -->
+    <fieldset>
+      <legend>Contract</legend>
+      <label><input id="term-two" type="radio" name="term" checked> Two year</label>
+      <label><input id="term-month" type="radio" name="term"> Month to month</label>
+    </fieldset>
+  </main>
+  <script>
+    function toggle(button) {
+      var panel = document.getElementById(button.getAttribute("aria-controls"));
+      var open = button.getAttribute("aria-expanded") !== "true";
+      button.setAttribute("aria-expanded", String(open));
+      panel.hidden = !open;
+    }
+    document.querySelectorAll("button[aria-expanded]").forEach(function (button) {
+      button.addEventListener("click", function () { toggle(button); });
+    });
+    toggle(document.getElementById("faq"));
+  </script>
+</body>
+</html>

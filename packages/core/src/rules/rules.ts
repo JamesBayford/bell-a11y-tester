@@ -175,7 +175,7 @@ export const RULES: readonly RuleDef[] = [
     outcome: "advisory",
     severity: "minor",
     wcag: ["2.4.3"],
-    fix: "Remove scripts that redirect focus on Tab/Shift+Tab so reverse navigation retraces the forward order.",
+    fix: "Remove scripts that redirect focus on Tab/Shift+Tab so reverse navigation retraces the forward order. Menus or disclosures that open on focus can legitimately cause this; confirm manually.",
   },
   {
     id: "interactive-not-focusable",

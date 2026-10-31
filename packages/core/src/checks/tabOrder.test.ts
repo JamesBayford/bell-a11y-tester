@@ -30,6 +30,7 @@ vi.mock("./focusScans.js", async (importOriginal) => {
 const GOOD = new URL("../../test-fixtures/taborder-good.html", import.meta.url).href;
 const BAD = new URL("../../test-fixtures/taborder-bad.html", import.meta.url).href;
 const VISUAL = new URL("../../test-fixtures/taborder-visual.html", import.meta.url).href;
+const STATES = new URL("../../test-fixtures/taborder-states.html", import.meta.url).href;
 
 type Script = (tab: number) => string[];
 
@@ -125,14 +126,19 @@ afterEach(() => {
 });
 
 describe("runTabOrderCheck", () => {
-  it("good page: no issues and every stop passes", async () => {
+  it("good page: no issues, every stop passes, and the reverse walk retraces them", async () => {
     const { result, driver } = await run(GOOD, scripted(GOOD_SPEECH));
     expect(result.status).toBe("completed");
     expect(result.issues).toEqual([]);
     // The last Tab leaves the page (focus on body), which ends the walk without a loop probe.
     expect(driver.tabs).toBe(GOOD_STOPS + 1);
-    expect(driver.keys).not.toContain("Shift+Tab");
-    expect(result.transcript.map((s) => s.result)).toEqual([...Array<string>(GOOD_STOPS).fill("pass"), "info"]);
+    expect(driver.keys).toEqual([...Array<string>(GOOD_STOPS + 1).fill("Tab"), ...Array<string>(GOOD_STOPS - 1).fill("Shift+Tab")]);
+    expect(result.transcript.map((s) => s.result)).toEqual([
+      ...Array<string>(GOOD_STOPS).fill("pass"),
+      "info",
+      "info",
+      ...Array<string>(GOOD_STOPS - 1).fill("pass"),
+    ]);
     expect(result.transcript[5]).toMatchObject({
       index: 5,
       checkId: "tabOrder",
@@ -141,7 +147,7 @@ describe("runTabOrderCheck", () => {
       expected: "button Compare plans",
       element: { role: "button", name: "Compare plans" },
     });
-    expect(result.transcript.map((s) => s.element?.role)).toEqual([
+    expect(result.transcript.slice(0, GOOD_STOPS + 1).map((s) => s.element?.role)).toEqual([
       "link",
       "link",
       "link",
@@ -153,6 +159,15 @@ describe("runTabOrderCheck", () => {
       "link",
       undefined,
     ]);
+
+    expect(result.transcript[GOOD_STOPS + 1]).toMatchObject({ action: "Reverse walk with Shift+Tab", spoken: "", result: "info" });
+    const forward = result.transcript.slice(0, GOOD_STOPS).map((s) => s.element?.selector);
+    const reverse = result.transcript.slice(GOOD_STOPS + 2);
+    expect(reverse.map((s) => s.action)).toEqual(Array<string>(GOOD_STOPS - 1).fill("Shift+Tab"));
+    expect(reverse.map((s) => s.element?.selector)).toEqual(forward.slice(0, -1).reverse());
+    expect(reverse.map((s) => s.expected)).toEqual(forward.slice(0, -1).reverse());
+    // Session start, then once before the reverse walk; the reverse walk ends inside the page.
+    expect(driver.webContentFocuses).toBe(2);
   });
 
   it("bad page: unnamed button, non-semantic focusable, hidden link, and a keyboard trap that ends the walk", async () => {
@@ -330,13 +345,19 @@ describe("runTabOrderCheck", () => {
     ["an iframe", `<iframe title="Links" srcdoc="<a href='#1'>1</a><a href='#2'>2</a><a href='#3'>3</a>"></iframe>`],
     ["video controls", '<video controls width="200"></video>'],
     ["a date input", '<label>When <input type="date"></label>'],
-  ])("Tab stops inside %s are info steps, not a trap", async (_, html) => {
+  ])("Tab stops inside %s are info steps, not a trap, and are skipped by the reverse walk", async (_, html) => {
     const url = await page(`<a id="a" href="#a">A</a>${html}<a id="b" href="#b">B</a>`);
-    const { result, driver } = await run(url, scripted([]));
+    const { result } = await run(url, scripted([]));
     expect(result.status).toBe("completed");
     expect(result.issues).toEqual([]);
-    expect(driver.keys).not.toContain("Shift+Tab");
-    expect(result.transcript.some((s) => s.element?.selector === "#b")).toBe(true);
+    const start = result.transcript.findIndex((s) => s.action === "Reverse walk with Shift+Tab");
+    expect(result.transcript.slice(0, start).some((s) => s.action === "Shift+Tab")).toBe(false);
+    expect(result.transcript.some((s) => s.action === "Tab" && s.element?.selector === "#b")).toBe(true);
+    const reverse = result.transcript.slice(start + 1);
+    expect(reverse.slice(0, -1).map((s) => [s.action, s.result])).toEqual(
+      Array.from({ length: reverse.length - 1 }, () => ["Shift+Tab", "info"]),
+    );
+    expect(reverse.at(-1)).toMatchObject({ action: "Shift+Tab", element: { selector: "#a" }, result: "pass" });
   });
 
   it("two shadow hosts with the same inner #cta are both visited with no false trap or cycle", async () => {
@@ -347,8 +368,12 @@ describe("runTabOrderCheck", () => {
     );
     const { result, driver } = await run(url, scripted([["Go, button"], ["Go, button"]]));
     expect(result.issues).toEqual([]);
-    expect(driver.keys).not.toContain("Shift+Tab");
-    expect(result.transcript.filter((s) => s.element?.role === "button").map((s) => s.result)).toEqual(["pass", "pass"]);
+    expect(driver.keys).toEqual(["Tab", "Tab", "Tab", "Shift+Tab"]);
+    expect(result.transcript.filter((s) => s.element?.role === "button").map((s) => [s.action, s.result])).toEqual([
+      ["Tab", "pass"],
+      ["Tab", "pass"],
+      ["Shift+Tab", "pass"],
+    ]);
   });
 
   it("rebuilds expectations for an element revealed on focus and does not flag it", async () => {
@@ -411,8 +436,15 @@ describe("runTabOrderCheck", () => {
   it("scope limits the walk and stops when focus leaves it", async () => {
     const { result, driver } = await run(BAD, scripted(BAD_SPEECH), { scope: "#tile" });
     expect(driver.tabs).toBe(3);
-    expect(driver.webContentFocuses).toBe(1);
-    expect(result.transcript.map((s) => s.result)).toEqual(["pass", "fail", "info"]);
+    // Session start, then once before the reverse walk.
+    expect(driver.webContentFocuses).toBe(2);
+    expect(result.transcript.map((s) => [s.action, s.result])).toEqual([
+      ["Tab", "pass"],
+      ["Tab", "fail"],
+      ["Tab", "info"],
+      ["Reverse walk with Shift+Tab", "info"],
+      ["Shift+Tab", "pass"],
+    ]);
     expect(result.transcript[2]?.element).toBeUndefined();
     expect(ruleIds(result)).toEqual(["focus-no-name"]);
     expect(result.issues[0]?.stepsToReproduce[1]).toBe('Press Control+Home, then Tab from the start of the section matching "#tile"');
@@ -656,6 +688,8 @@ describe("runTabOrderCheck focus visibility, visual order and unreachable clicka
     const { result } = await run(
       await shiftPage("document.getElementById('banner').remove(); document.getElementById('p').remove();"),
       scripted([]),
+      // With #p removed, Shift+Tab cannot go back to it.
+      { reverse: false },
     );
     expect(result.status).toBe("completed");
     expect(result.issues).toEqual([]);
@@ -752,5 +786,308 @@ describe("runTabOrderCheck focus visibility, visual order and unreachable clicka
       ["Tab", "pass"],
       ["Tab", "info"],
     ]);
+  });
+});
+
+const STATES_SPEECH = [
+  ["Plan details, button, collapsed"],
+  ["FAQ, button, expanded"],
+  ["Autopay, check box, not checked"],
+  ["Paperless billing, toggle button, pressed"],
+  ["Captions, toggle button, not pressed"],
+  ["Roaming, switch, off"],
+  ["Province, combo box, Ontario, collapsed"],
+  ["City, combo box, collapsed, has auto complete, editable, blank"],
+  ["Contract, grouping", "Two year, radio button, checked, 1 of 2"],
+];
+
+describe("runTabOrderCheck announced states", () => {
+  const stateIssue = (result: CheckResult, selector: string) =>
+    issuesFor(result, "focus-state-not-announced").find((i) => i.element?.selector === selector);
+
+  it("states fixture: announced expanded, checked, pressed, switch, combobox and radio states raise no issue", async () => {
+    const { result } = await run(STATES, scripted(STATES_SPEECH));
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+    expect(result.transcript.filter((s) => s.action === "Tab").map((s) => [s.element?.selector, s.result])).toEqual([
+      ["#details", "pass"],
+      ["#faq", "pass"],
+      ["#autopay", "pass"],
+      ["#paperless", "pass"],
+      ["#captions", "pass"],
+      ["#roaming", "pass"],
+      ["#province", "pass"],
+      ["#city", "pass"],
+      ["#term-two", "pass"],
+      [undefined, "info"],
+    ]);
+    const start = result.transcript.findIndex((s) => s.action === "Reverse walk with Shift+Tab");
+    expect(result.transcript.slice(start + 1).map((s) => s.result)).toEqual(Array<string>(8).fill("pass"));
+  });
+
+  it("a state missing or wrong in speech is focus-state-not-announced with NVDA wording", async () => {
+    const speech = [["Plan details, button, expanded"], ["FAQ, button"], ["Autopay, check box"], ["Paperless billing, toggle button, pressed"]];
+    const { result } = await run(STATES, scripted(speech));
+    expect(flagged(result)).toEqual([
+      "focus-state-not-announced #autopay",
+      "focus-state-not-announced #details",
+      "focus-state-not-announced #faq",
+    ]);
+    expect(stateIssue(result, "#faq")).toMatchObject({
+      outcome: "fail",
+      severity: "serious",
+      wcag: ["4.1.2"],
+      message: "Tab stop 2 is a button whose expanded state is not announced.",
+      expected: "expanded",
+      actual: "no state",
+      transcriptRefs: [1],
+      stepsToReproduce: [
+        "Open the page in Chrome with NVDA running",
+        "Press Control+Home, then Tab from the start of the page",
+        "Stop 2: listen for 'button FAQ'",
+        "NVDA does not say 'expanded'",
+      ],
+    });
+    expect(stateIssue(result, "#details")).toMatchObject({
+      message: "Tab stop 1 is a button whose expanded state is not announced.",
+      expected: "collapsed",
+      actual: "expanded",
+      transcriptRefs: [0],
+    });
+    expect(stateIssue(result, "#autopay")).toMatchObject({
+      message: "Tab stop 3 is a checkbox whose checked state is not announced.",
+      expected: "not checked",
+      actual: "no state",
+      transcriptRefs: [2],
+    });
+    // Steps of fail-outcome issues fail even though name and role were spoken.
+    expect(result.transcript.slice(0, 4).map((s) => s.result)).toEqual(["fail", "fail", "fail", "pass"]);
+  });
+
+  it("a stop whose name is not spoken fails its step but raises no state issue", async () => {
+    const speech = STATES_SPEECH.map((s, i) => (i === 0 ? ["button, collapsed"] : s));
+    const { result } = await run(STATES, scripted(speech));
+    expect(result.issues).toEqual([]);
+    expect(result.transcript[0]).toMatchObject({ spoken: "button, collapsed", expected: "button Plan details", result: "fail" });
+  });
+
+  it("pressed=false on a toggle button must be spoken as not pressed", async () => {
+    const url = await page('<button id="bold" type="button" aria-pressed="false">Bold</button><a id="a" href="#a">A</a>');
+    const spoken = await run(url, scripted([["Bold, toggle button, not pressed"], ["A, link"]]));
+    expect(spoken.result.issues).toEqual([]);
+    const silent = await run(url, scripted([["Bold, toggle button"], ["A, link"]]));
+    expect(issueFor(silent.result, "focus-state-not-announced")).toMatchObject({
+      element: { selector: "#bold" },
+      expected: "not pressed",
+      actual: "no state",
+    });
+  });
+
+  it("false selected states NVDA does not speak and other state families are not required", async () => {
+    const url = await page(
+      '<div role="tablist" aria-label="Billing"><div role="tab" id="yearly" tabindex="0" aria-selected="false">Yearly</div></div>' +
+        '<label>Email <input id="email" required aria-invalid="true"></label>',
+    );
+    const { result } = await run(url, scripted([["Yearly, tab"], ["Email, edit"]]));
+    expect(result.issues).toEqual([]);
+    expect(result.transcript.slice(0, 2).map((s) => s.result)).toEqual(["pass", "pass"]);
+  });
+
+  it("pressed=mixed is not required", async () => {
+    const url = await page('<button id="bold" type="button" aria-pressed="mixed">Bold</button><a id="a" href="#a">A</a>');
+    const { result } = await run(url, scripted([["Bold, toggle button"], ["A, link"]]));
+    expect(result.issues).toEqual([]);
+  });
+
+  it("a state spoken in a separate utterance from the name and role is accepted", async () => {
+    const speech = STATES_SPEECH.map((s, i) => (i === 1 ? ["FAQ, button", "expanded"] : s));
+    const { result } = await run(STATES, scripted(speech));
+    expect(result.issues).toEqual([]);
+  });
+
+  const openOnFocus = () =>
+    page(
+      '<button id="menu" type="button" aria-expanded="false">Menu</button><a id="a" href="#a">A</a>' +
+        "<script>document.getElementById('menu').addEventListener('focus', function () {" +
+        " this.setAttribute('aria-expanded', 'true'); });</script>",
+    );
+
+  it("a state that changes on focus is judged against the element's current state", async () => {
+    const url = await openOnFocus();
+    const { result } = await run(url, scripted([["Menu, button, expanded"], ["A, link"]]));
+    expect(result.issues).toEqual([]);
+    expect(result.transcript[0]).toMatchObject({ element: { selector: "#menu" }, result: "pass" });
+  });
+
+  it("a state that changes on focus and is never spoken is reported with its current wording", async () => {
+    const url = await openOnFocus();
+    const { result } = await run(url, scripted([["Menu, button"], ["A, link"]]));
+    expect(flagged(result)).toEqual(["focus-state-not-announced #menu"]);
+    expect(stateIssue(result, "#menu")).toMatchObject({ expected: "expanded", actual: "no state" });
+  });
+});
+
+describe("runTabOrderCheck reverse walk", () => {
+  const started = (result: CheckResult) => result.transcript.some((s) => s.action === "Reverse walk with Shift+Tab");
+  const reverseSteps = (result: CheckResult) =>
+    result.transcript.slice(result.transcript.findIndex((s) => s.action === "Reverse walk with Shift+Tab") + 1);
+  const reversePage = (onShiftTab: string) =>
+    page(
+      '<a id="a" href="#a">A</a><a id="b" href="#b">B</a><a id="c" href="#c">C</a>' +
+        "<script>document.addEventListener('keydown', function (e) {" +
+        ` if (e.key === 'Tab' && e.shiftKey) { ${onShiftTab} } });</script>`,
+    );
+
+  it("a Shift+Tab that skips a stop is one focus-reverse-mismatch on the element focus landed on", async () => {
+    const url = await reversePage("if (document.activeElement.id === 'c') { e.preventDefault(); document.getElementById('a').focus(); }");
+    const { result, driver } = await run(url, scripted([]));
+    expect(result.status).toBe("completed");
+    expect(ruleIds(result)).toEqual(["focus-reverse-mismatch"]);
+    expect(driver.keys).toEqual(["Tab", "Tab", "Tab", "Tab", "Shift+Tab"]);
+    const index = result.transcript.length - 1;
+    expect(result.transcript[index]).toMatchObject({ action: "Shift+Tab", element: { selector: "#a" }, expected: "#b", result: "info" });
+    expect(issueFor(result, "focus-reverse-mismatch")).toMatchObject({
+      outcome: "advisory",
+      severity: "minor",
+      wcag: ["2.4.3"],
+      element: { selector: "#a", role: "link", name: "A" },
+      message: "Shift+Tab from #c goes to #a instead of #b.",
+      expected: "#b",
+      actual: "#a",
+      transcriptRefs: [index],
+      stepsToReproduce: [
+        "Open the page in Chrome with NVDA running",
+        "Press Control+Home, then Tab from the start of the page until focus reaches #c",
+        "Press Shift+Tab: focus goes to #a instead of #b",
+      ],
+    });
+  });
+
+  it("leaving the page before the first stop is a mismatch on the stop Shift+Tab was pressed from", async () => {
+    const url = await reversePage("if (document.activeElement.id === 'b') { e.preventDefault(); document.activeElement.blur(); }");
+    const { result, driver } = await run(url, scripted([]));
+    expect(ruleIds(result)).toEqual(["focus-reverse-mismatch"]);
+    expect(issueFor(result, "focus-reverse-mismatch")).toMatchObject({
+      element: { selector: "#b" },
+      message: "Shift+Tab from #b leaves the page instead of going to #a.",
+      actual: "(left the page)",
+    });
+    expect(issueFor(result, "focus-reverse-mismatch")?.stepsToReproduce.at(-1)).toBe(
+      "Press Shift+Tab: focus leaves the page instead of going to #a",
+    );
+    expect(result.transcript.slice(-2).map((s) => [s.action, s.spoken, s.result])).toEqual([
+      ["Shift+Tab", "", "pass"],
+      ["Shift+Tab", "(left the page)", "info"],
+    ]);
+    // Session start, before the reverse walk, and after it left the page.
+    expect(driver.webContentFocuses).toBe(3);
+  });
+
+  it("runs only after a walk that left the page or scope, and not when disabled", async () => {
+    const wrap = await page(
+      '<a id="a" href="#a">A</a><a id="b" href="#b">B</a>' +
+        "<script>document.getElementById('b').addEventListener('keydown', function (e) {" +
+        " if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.getElementById('a').focus(); } });</script>",
+    );
+    expect(started((await run(GOOD, scripted(GOOD_SPEECH), { maxStops: 3 })).result)).toBe(false);
+    expect(started((await run(BAD, scripted(BAD_SPEECH))).result)).toBe(false);
+    expect(started((await run(wrap, scripted([]))).result)).toBe(false);
+
+    const off = await run(GOOD, scripted(GOOD_SPEECH), { reverse: false });
+    expect(started(off.result)).toBe(false);
+    expect(off.driver.keys).not.toContain("Shift+Tab");
+    expect(off.driver.webContentFocuses).toBe(2);
+  });
+
+  it("an error in the reverse walk adds an info step and keeps the forward findings", async () => {
+    const url = await page('<button id="x"></button><a id="y" href="#y">Y</a>');
+    const driver = new FakeDriver(scripted([["button"], ["Y, link"]]));
+    const result = await withSession({ url, driver, headless: true }, (s) => {
+      driver.page = s.page;
+      driver.failWebContent = true;
+      return runTabOrderCheck(s);
+    });
+    expect(result.status).toBe("completed");
+    expect(ruleIds(result)).toEqual(["focus-no-name"]);
+    expect(driver.keys).not.toContain("Shift+Tab");
+    expect(result.transcript.slice(-3).map((s) => [s.action, s.result])).toEqual([
+      ["Reverse walk with Shift+Tab", "info"],
+      ["Reverse walk stopped: NVDA lost the window", "info"],
+      ["Could not return focus to the page: NVDA lost the window", "info"],
+    ]);
+  });
+
+  it("stops with an info step when the last stop is gone from the page", async () => {
+    const url = await page(
+      '<a id="a" href="#a">A</a><a id="b" href="#b">B</a>' +
+        "<script>document.getElementById('b').addEventListener('blur', function () { this.remove(); });</script>",
+    );
+    const { result, driver } = await run(url, scripted([]));
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+    expect(driver.keys).not.toContain("Shift+Tab");
+    expect(result.transcript.at(-1)).toMatchObject({
+      action: "Reverse walk stopped: the last Tab stop is no longer on the page",
+      result: "info",
+    });
+  });
+
+  it("a positive tabindex page is retraced by the browser's Shift+Tab with no focus-reverse-mismatch", async () => {
+    const url = await page('<a id="a" href="#a">A</a><button id="p" tabindex="1">P</button><a id="b" href="#b">B</a>');
+    const { result } = await run(url, scripted([]));
+    expect(result.status).toBe("completed");
+    // Only the positive tabindex scan flags #p.
+    expect(ruleIds(result)).toEqual(["focus-order-visual-mismatch"]);
+    const forward = result.transcript.filter((s) => s.action === "Tab" && s.element !== undefined).map((s) => s.element?.selector);
+    const reverse = reverseSteps(result);
+    expect(reverse.length).toBeGreaterThan(0);
+    expect(reverse.map((s) => [s.action, s.element?.selector, s.result])).toEqual(
+      forward
+        .slice(0, -1)
+        .reverse()
+        .map((sel) => ["Shift+Tab", sel, "pass"]),
+    );
+  });
+
+  it("stops with an info step after the Shift+Tab cap when focus keeps cycling inside embedded content", async () => {
+    // Inside the frame, Shift+Tab from its first link jumps to its last, so the reverse walk never reaches #a.
+    const frame =
+      "<a id='one' href='#1'>1</a><a id='two' href='#2'>2</a><script>document.addEventListener('keydown', function (e) {" +
+      " if (e.key === 'Tab' && e.shiftKey && document.activeElement.id === 'one') { e.preventDefault(); document.getElementById('two').focus(); } });</script>";
+    const url = await page(`<a id="a" href="#a">A</a><iframe title="Links" srcdoc="${frame}"></iframe><a id="b" href="#b">B</a>`);
+    const { result, driver } = await run(url, scripted([]));
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+    // Four stops walked (#a, two frame links, #b), so the cap is 4 + 2.
+    expect(driver.keys.filter((k) => k === "Shift+Tab")).toHaveLength(6);
+    expect(reverseSteps(result).slice(0, -1).map((s) => [s.action, s.result])).toEqual(Array.from({ length: 6 }, () => ["Shift+Tab", "info"]));
+    expect(result.transcript.at(-1)).toMatchObject({ action: "Reverse walk stopped after 6 Shift+Tab presses", result: "info" });
+  });
+
+  it("after a walk that left the scope, a Shift+Tab out of the section is a mismatch worded for the section", async () => {
+    const url = await page(
+      '<a id="out" href="#out">Out</a><div id="sec"><a id="a" href="#a">A</a><a id="b" href="#b">B</a></div>' +
+        '<a id="after" href="#after">After</a>' +
+        "<script>document.getElementById('b').addEventListener('keydown', function (e) {" +
+        " if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); document.getElementById('out').focus(); } });</script>",
+    );
+    const { result, driver } = await run(url, scripted([]), { scope: "#sec" });
+    expect(result.status).toBe("completed");
+    expect(ruleIds(result)).toEqual(["focus-reverse-mismatch"]);
+    expect(driver.keys).toEqual(["Tab", "Tab", "Tab", "Shift+Tab"]);
+    expect(reverseSteps(result).map((s) => [s.action, s.spoken, s.expected, s.result])).toEqual([["Shift+Tab", "", "#a", "info"]]);
+    expect(issueFor(result, "focus-reverse-mismatch")).toMatchObject({
+      element: { selector: "#b" },
+      message: "Shift+Tab from #b leaves the section instead of going to #a.",
+      expected: "#a",
+      actual: "(left the section)",
+      stepsToReproduce: [
+        "Open the page in Chrome with NVDA running",
+        'Press Control+Home, then Tab from the start of the section matching "#sec" until focus reaches #b',
+        "Press Shift+Tab: focus leaves the section instead of going to #a",
+      ],
+    });
+    // Session start and before the reverse walk; leaving the section is not leaving the page.
+    expect(driver.webContentFocuses).toBe(2);
   });
 });

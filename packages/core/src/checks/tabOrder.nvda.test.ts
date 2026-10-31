@@ -8,6 +8,7 @@ const GOOD = new URL("../../test-fixtures/taborder-good.html", import.meta.url).
 const BAD = new URL("../../test-fixtures/taborder-bad.html", import.meta.url).href;
 const MODAL = new URL("../../test-fixtures/taborder-modal.html", import.meta.url).href;
 const VISUAL = new URL("../../test-fixtures/taborder-visual.html", import.meta.url).href;
+const STATES = new URL("../../test-fixtures/taborder-states.html", import.meta.url).href;
 const nvdaHarness = useNvdaHarness();
 
 async function run(url: string): Promise<{ result: CheckResult; detail: string }> {
@@ -22,14 +23,20 @@ async function run(url: string): Promise<{ result: CheckResult; detail: string }
 }
 
 const ruleIds = (result: CheckResult) => result.issues.map((i) => i.ruleId).sort();
+const reverseSteps = (result: CheckResult) => {
+  const start = result.transcript.findIndex((s) => s.action === "Reverse walk with Shift+Tab");
+  return start === -1 ? undefined : result.transcript.slice(start + 1);
+};
 
-describe("runTabOrderCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocusCalls: 1, workMs: 60_000 }) }, () => {
-  it("good page: no issues and every Tab stop is announced", async () => {
+// Session start and the refocus before the reverse walk, plus one if a walk ends outside the page.
+describe("runTabOrderCheck with NVDA", { timeout: nvdaTestTimeout({ focusCalls: 3, waitForFocusCalls: 1, workMs: 90_000 }) }, () => {
+  it("good page: no issues, every Tab stop is announced, and the reverse walk retraces them", async () => {
     const { result, detail } = await run(GOOD);
     expect(result.status, detail).toBe("completed");
     expect(ruleIds(result), detail).toEqual([]);
     // The final Tab leaves the page for the browser UI and is recorded as info.
-    expect(result.transcript.map((s) => s.result), detail).toEqual([...Array<string>(9).fill("pass"), "info"]);
+    expect(result.transcript.slice(0, 10).map((s) => s.result), detail).toEqual([...Array<string>(9).fill("pass"), "info"]);
+    expect(reverseSteps(result)?.map((s) => s.result), detail).toEqual(Array<string>(8).fill("pass"));
   });
 
   it("bad page: the exact set of tab order rules", async () => {
@@ -56,5 +63,19 @@ describe("runTabOrderCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocus
       "interactive-not-focusable #click-div",
       "interactive-not-focusable #fake-role",
     ]);
+  });
+
+  it("states page: expanded, checked, pressed, switch, combobox and radio states are announced and the reverse walk matches", async () => {
+    const { result, detail } = await run(STATES);
+    const spoken = JSON.stringify(result.transcript.map((s) => [s.action, s.spoken]));
+    expect(result.status, detail).toBe("completed");
+    expect(
+      result.issues.filter((i) => i.ruleId === "focus-state-not-announced").map((i) => `${i.element?.selector ?? ""}: ${i.expected}`),
+      spoken,
+    ).toEqual([]);
+    expect(ruleIds(result), spoken).toEqual([]);
+    const reverse = reverseSteps(result);
+    expect(reverse?.length ?? 0, spoken).toBeGreaterThan(0);
+    expect(reverse?.filter((s) => s.result !== "pass").map((s) => [s.action, s.spoken]), spoken).toEqual([]);
   });
 });
