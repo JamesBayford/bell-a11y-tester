@@ -368,6 +368,15 @@ describe("buildReportModel", () => {
     expect(model.checks.find((c) => c.checkId === "headings")).not.toHaveProperty("error");
   });
 
+  it("redacts URLs quoted in check errors", () => {
+    const model = buildReportModel(
+      makeRun([result("axe", [], { status: "errored", error: "page.goto: net::ERR_FAILED at https://u:p@bell.example/x?token=s3cr3t#f" })]),
+    );
+    const error = model.checks.find((c) => c.checkId === "axe")?.error ?? "";
+    expect(error).toContain("https://bell.example/x");
+    expect(error).not.toMatch(/s3cr3t|token|u:p@/);
+  });
+
   it("falls back for unknown rule ids, uses axe text for axe rules, and drops unknown criteria", () => {
     const unknownRule: RuleDef = {
       id: "custom-unknown",

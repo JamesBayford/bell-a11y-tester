@@ -14,6 +14,7 @@ export * from "./history/diff.js";
 export * from "./history/historyKey.js";
 export * from "./history/store.js";
 export * from "./nvda/loopbackRelay.js";
+export * from "./report/html.js";
 export * from "./report/model.js";
 export * from "./report/screenshots.js";
 export * from "./rules/rules.js";

@@ -1,6 +1,10 @@
 import type { RunDiff } from "../history/diff.js";
 import { RULES } from "../rules/rules.js";
 import { WCAG21_AA } from "../standards/wcag21.js";
+import { redactUrl } from "../util/redactUrl.js";
+
+// Check errors can quote raw browser messages, which may contain page URLs with tokens.
+const redactUrlsInText = (text: string) => text.replace(/\b(?:https?|file):\/\/[^\s"'<>)]+/gi, (url) => redactUrl(url));
 import {
   CHECK_IDS,
   SEVERITIES,
@@ -302,7 +306,7 @@ export function buildReportModel(run: RunResult, diff?: RunDiff): ReportModel {
   const checks: ReportCheck[] = run.results.map((r) => ({
     checkId: r.checkId,
     status: r.status,
-    ...(r.error !== undefined && { error: r.error }),
+    ...(r.error !== undefined && { error: redactUrlsInText(r.error) }),
     issueCount: r.issues.length,
     transcript: r.transcript,
   }));
