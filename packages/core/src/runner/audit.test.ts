@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { RUN_SCHEMA_VERSION, type CheckId } from "../types.js";
 import { VERSION } from "../version.js";
-import { runAudit, type AuditOptions } from "./audit.js";
+import { runAudit, validateAuditOptions, type AuditOptions } from "./audit.js";
 
 const failures = vi.hoisted(() => ({ landmarks: false, writeReport: false }));
 
@@ -117,6 +117,12 @@ describe("runAudit validation", () => {
     await expect(audit({ outDir: "reports" }, driver)).rejects.toThrow(/outDir must be an absolute path/);
     await expect(audit({ historyDir: "history" }, driver)).rejects.toThrow(/historyDir must be an absolute path/);
     expect(driver.starts).toBe(0);
+  });
+
+  it.each(["not a url", "ftp://example.com/", "javascript:alert(1)"])("rejects url %j before creating outDir", async (url) => {
+    const outDir = path.join(tmp, `bad-url-${Math.random().toString(36).slice(2)}`);
+    await expect(validateAuditOptions({ url, outDir })).rejects.toThrow(/url must be an absolute http:, https: or file: URL/);
+    await expect(stat(outDir)).rejects.toThrow();
   });
 
   it("rejects empty, duplicate and unknown checks", async () => {

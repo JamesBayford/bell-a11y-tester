@@ -49,7 +49,7 @@ export interface AuditResult {
 // NVDA checks re-sync via enterScope; a browse-mode SR check after tabOrder would also need exitFocusMode.
 const RUN_ORDER = ["headings", "landmarks", "axe", "tabOrder", "links"] as const;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
-type ImplementedCheck = (typeof RUN_ORDER)[number];
+export type ImplementedCheck = (typeof RUN_ORDER)[number];
 const MAX_ERROR = 300;
 
 const RUNNERS: Record<ImplementedCheck, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
@@ -69,7 +69,17 @@ const errorCode = (error: unknown) => {
   return typeof code === "string" ? ` (${code})` : "";
 };
 
-async function validate(opts: AuditOptions): Promise<ImplementedCheck[]> {
+/** Checks options and creates outDir without starting a browser; runAudit calls it first. Returns the checks in run order. */
+export async function validateAuditOptions(opts: AuditOptions): Promise<ImplementedCheck[]> {
+  let url: URL | undefined;
+  try {
+    url = new URL(opts.url);
+  } catch {
+    url = undefined;
+  }
+  if (url === undefined || !["http:", "https:", "file:"].includes(url.protocol)) {
+    throw new Error("runAudit: url must be an absolute http:, https: or file: URL.");
+  }
   if (typeof opts.outDir !== "string" || !path.isAbsolute(opts.outDir)) throw new Error("runAudit: outDir must be an absolute path.");
   if (opts.historyDir !== undefined && (typeof opts.historyDir !== "string" || !path.isAbsolute(opts.historyDir))) {
     throw new Error("runAudit: historyDir must be an absolute path.");
@@ -97,7 +107,7 @@ async function validate(opts: AuditOptions): Promise<ImplementedCheck[]> {
 }
 
 export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): Promise<AuditResult> {
-  const checks = await validate(opts);
+  const checks = await validateAuditOptions(opts);
   const { outDir, historyDir } = opts;
   const notes: string[] = [];
   const emit: NonNullable<AuditOptions["onProgress"]> = (event) => {

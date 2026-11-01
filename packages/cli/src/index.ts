@@ -1,19 +1,220 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { VERSION } from "@bell-a11y/core";
+import { parseArgs, type ParseArgsConfig } from "node:util";
+import {
+  NvdaDriver,
+  VERSION,
+  redactUrl,
+  runAudit,
+  validateAuditOptions,
+  type AuditOptions,
+  type AuditResult,
+  type CheckId,
+  type ScreenReaderDriver,
+} from "@bell-a11y/core";
 
-export function main(argv: string[]): { code: number; output: string } {
-  if (argv.includes("--version")) {
-    return { code: 0, output: `bell-a11y ${VERSION}` };
+export interface CliDeps {
+  runAudit: (opts: AuditOptions, driver: ScreenReaderDriver) => Promise<AuditResult>;
+  validate: (opts: AuditOptions) => Promise<unknown>;
+  createDriver: () => ScreenReaderDriver;
+  cwd: string;
+  platform: NodeJS.Platform;
+  stdout: (s: string) => void;
+  stderr: (s: string) => void;
+}
+
+const DEFAULT_OUT = "bell-a11y-report";
+
+export const USAGE = `Usage: bell-a11y --url <url> [options]
+
+Runs screen reader (NVDA) and automated accessibility checks on one page and writes an HTML report.
+
+Options:
+  --url <url>             Page to test (http:, https: or file:). Required.
+  --scope <selector>      CSS selector of the single region to test.
+  --storage-state <file>  Playwright storageState JSON for a signed-in session.
+  --checks <ids>          Comma-separated check ids (default: all available):
+                          headings, landmarks, axe, tabOrder, links.
+  --out <dir>             Report directory (default: ./${DEFAULT_OUT}).
+  --history <dir>         Compare with the previous run in <dir> and save this run there.
+                          History is off unless this flag is given.
+  --tester <name>         Tester name shown in the report.
+  --auth-profile <name>   Auth profile label (default: storage-state file name).
+  --no-screenshots        Do not capture issue screenshots.
+  --max-stops <n>         Tab order check stop limit (positive integer).
+  -h, --help              Show this help.
+  --version               Show the version.
+
+Windows only. The browser window is always visible because NVDA has to read it.
+
+Ctrl+C once asks to stop, but checks cannot be cancelled yet: the audit runs to the end,
+then shuts NVDA and the browser down. Ctrl+C twice forces exit (130) and may leave NVDA running.
+
+Exit codes:
+  0  completed with no "fail" issues and no errored checks
+  1  "fail" issues found, or a check errored
+  2  usage or validation error (including an --out directory that cannot be created)
+  3  unexpected runtime failure`;
+
+const OPTIONS = {
+  url: { type: "string" },
+  scope: { type: "string" },
+  "storage-state": { type: "string" },
+  checks: { type: "string" },
+  out: { type: "string" },
+  history: { type: "string" },
+  tester: { type: "string" },
+  "auth-profile": { type: "string" },
+  "no-screenshots": { type: "boolean" },
+  "max-stops": { type: "string" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean" },
+} as const satisfies ParseArgsConfig["options"];
+
+const parseCli = (argv: string[]) => parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false });
+type CliValues = ReturnType<typeof parseCli>["values"];
+
+class UsageError extends Error {}
+
+const URL_IN_TEXT = /\b(?:https?|file):\/\/[^\s"'<>]+/gi;
+
+// First line only, no stack; URLs lose query, fragment and credentials.
+function errorLine(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const line = (message.split(/\r?\n/)[0] ?? "").trim().replace(URL_IN_TEXT, (url) => redactUrl(url));
+  if (line === "") return "Unexpected error.";
+  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
+}
+
+function parseInteger(flag: string, value: string): number {
+  if (!/^\d+$/.test(value)) throw new UsageError(`${flag} must be a whole number (got "${value}").`);
+  return Number(value);
+}
+
+function parseChecks(value: string): CheckId[] {
+  const ids = value.split(",").map((id) => id.trim());
+  if (ids.some((id) => id === "")) throw new UsageError("--checks must not contain empty items.");
+  // Ids are validated by runAudit.
+  return ids as CheckId[];
+}
+
+function toAuditOptions(v: CliValues, cwd: string): AuditOptions {
+  for (const [name, value] of Object.entries(v)) {
+    if (value === "") throw new UsageError(`--${name} must not be empty.`);
   }
-  return { code: 1, output: "Usage: bell-a11y --version" };
+  if (v.url === undefined) throw new UsageError("--url is required.");
+  const opts: AuditOptions = { url: v.url, outDir: path.resolve(cwd, v.out ?? DEFAULT_OUT) };
+  if (v.scope !== undefined) opts.scope = v.scope;
+  if (v["storage-state"] !== undefined) opts.storageStatePath = path.resolve(cwd, v["storage-state"]);
+  if (v.history !== undefined) opts.historyDir = path.resolve(cwd, v.history);
+  if (v.tester !== undefined) opts.tester = v.tester;
+  if (v["auth-profile"] !== undefined) opts.authProfile = v["auth-profile"];
+  if (v.checks !== undefined) opts.checks = parseChecks(v.checks);
+  if (v["no-screenshots"] === true) opts.screenshots = false;
+  if (v["max-stops"] !== undefined) opts.tabOrder = { maxStops: parseInteger("--max-stops", v["max-stops"]) };
+  return opts;
+}
+
+function defaultDeps(): CliDeps {
+  return {
+    runAudit,
+    validate: validateAuditOptions,
+    createDriver: () => new NvdaDriver(),
+    cwd: process.cwd(),
+    platform: process.platform,
+    stdout: (s) => process.stdout.write(`${s}\n`),
+    stderr: (s) => process.stderr.write(`${s}\n`),
+  };
+}
+
+export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise<number> {
+  const d: CliDeps = { ...defaultDeps(), ...deps };
+  const usageError = (error: unknown) => {
+    d.stderr(`Error: ${errorLine(error)}`);
+    d.stderr('Run "bell-a11y --help" for usage.');
+    return 2;
+  };
+
+  let values: CliValues;
+  try {
+    values = parseCli(argv).values;
+  } catch (error) {
+    return usageError(error);
+  }
+  if (values.help === true) {
+    d.stdout(USAGE);
+    return 0;
+  }
+  if (values.version === true) {
+    d.stdout(`bell-a11y ${VERSION}`);
+    return 0;
+  }
+  let opts: AuditOptions;
+  try {
+    opts = toAuditOptions(values, d.cwd);
+  } catch (error) {
+    return usageError(error);
+  }
+  if (d.platform !== "win32") {
+    d.stderr("Error: bell-a11y only runs on Windows because it drives NVDA.");
+    return 2;
+  }
+
+  try {
+    await d.validate(opts);
+  } catch (error) {
+    return usageError(error);
+  }
+
+  let driver: ScreenReaderDriver;
+  try {
+    driver = d.createDriver();
+  } catch (error) {
+    d.stderr(`Error: ${errorLine(error)}`);
+    return 3;
+  }
+
+  let result: AuditResult;
+  try {
+    result = await d.runAudit(
+      {
+        ...opts,
+        onProgress: (event) => {
+          d.stderr(event.phase === "start" ? `Running ${event.checkId}…` : `${event.checkId}: ${event.status ?? "done"}`);
+        },
+      },
+      driver,
+    );
+  } catch (error) {
+    d.stderr(`Error: ${errorLine(error)}`);
+    return 3;
+  }
+
+  d.stdout(`Report: ${result.reportPath}`);
+  if (result.historyPath !== undefined) d.stdout(`History: ${result.historyPath}`);
+  for (const note of result.notes) d.stdout(`Note: ${note}`);
+  const results = result.run.results;
+  const errored = results.some((r) => r.status === "errored");
+  const failed = results.some((r) => r.issues.some((i) => i.outcome === "fail"));
+  return errored || failed ? 1 : 0;
 }
 
 // realpath so npm's bin symlinks/shims still match this module
-const entry = process.argv[1];
-if (entry && realpathSync(entry) === fileURLToPath(import.meta.url)) {
-  const { code, output } = main(process.argv.slice(2));
-  (code === 0 ? console.log : console.error)(output);
-  process.exit(code);
+const isEntry = (() => {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+if (isEntry) {
+  let stopping = false;
+  process.on("SIGINT", () => {
+    if (stopping) process.exit(130);
+    stopping = true;
+    process.stderr.write("Finishing the audit, then shutting down… (press Ctrl+C again to force)\n");
+  });
+  process.exitCode = await main(process.argv.slice(2));
 }

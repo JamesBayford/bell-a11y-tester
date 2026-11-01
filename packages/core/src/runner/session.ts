@@ -558,6 +558,8 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
   const browser = await chromium.launch({
     headless,
     args: ["--force-renderer-accessibility"],
+    // Playwright would close the browser and exit on the first Ctrl+C, before NVDA is stopped.
+    handleSIGINT: false,
   });
   let driverStartAttempted = false;
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };

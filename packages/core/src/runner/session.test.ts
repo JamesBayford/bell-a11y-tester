@@ -205,6 +205,11 @@ describe("withSession input validation", () => {
 });
 
 describe("withSession navigation", () => {
+  it("launches the browser without Playwright's own Ctrl+C handler, so cleanup can stop the screen reader", async () => {
+    await withSession(opts(), async () => undefined);
+    expect(vi.mocked(chromium.launch).mock.calls[0]?.[0]).toMatchObject({ handleSIGINT: false });
+  });
+
   it("applies storageState cookies and reports authProfile as the basename only", async () => {
     const storageStatePath = path.join(tmp, "bell-qa.profile.json");
     const cookie = { name: "session", value: "abc123", domain: "127.0.0.1", path: "/", expires: -1, httpOnly: true, secure: false, sameSite: "Lax" };
