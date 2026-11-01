@@ -36,7 +36,7 @@ const STEP_RESULT_LABEL: Record<TranscriptStep["result"], string> = { pass: "As 
 
 // Colours chosen for at least 4.5:1 contrast against their backgrounds.
 const STYLE = `
-body{font-family:system-ui,"Segoe UI",Roboto,sans-serif;line-height:1.5;color:#1a1a1a;background:#fff;margin:0;padding:0 1rem}
+body{font-family:system-ui,"Segoe UI",Roboto,sans-serif;line-height:1.5;color:#1a1a1a;background:#fff;margin:0;padding:0 1rem;overflow-wrap:anywhere}
 main{display:block;max-width:72rem;margin:0 auto;padding:1rem 0 3rem}
 a{color:#0b57d0}
 a:focus-visible,main:focus-visible{outline:3px solid #1a1a1a;outline-offset:2px}
