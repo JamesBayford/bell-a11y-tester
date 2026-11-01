@@ -1,0 +1,215 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { runAxeCheck, validateAxeOptions, type AxeOptions } from "../checks/axe.js";
+import { runHeadingsCheck } from "../checks/headings.js";
+import { runLandmarksCheck } from "../checks/landmarks.js";
+import { runLinksCheck, validateLinksOptions, type LinksOptions } from "../checks/links.js";
+import { runTabOrderCheck, validateTabOrderOptions, type TabOrderOptions } from "../checks/tabOrder.js";
+import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
+import { diffRuns, type RunDiff } from "../history/diff.js";
+import { loadPreviousRun, saveRun } from "../history/store.js";
+import { writeReport } from "../report/html.js";
+import { buildReportModel } from "../report/model.js";
+import { captureScreenshots } from "../report/screenshots.js";
+import { CHECK_IDS, RUN_SCHEMA_VERSION, type CheckId, type CheckResult, type Issue, type RunMeta, type RunResult } from "../types.js";
+import { VERSION } from "../version.js";
+import { withSession, type Session } from "./session.js";
+
+export interface AuditOptions {
+  url: string;
+  scope?: string;
+  storageStatePath?: string;
+  /** Default: all implemented checks. */
+  checks?: readonly CheckId[];
+  /** Absolute; report.html and screenshots/ are written here. */
+  outDir: string;
+  /** Absolute; when set, the previous run is loaded for comparison and this run is saved. */
+  historyDir?: string;
+  tester?: string;
+  authProfile?: string;
+  /** Default true. */
+  screenshots?: boolean;
+  headless?: boolean;
+  tabOrder?: TabOrderOptions;
+  axe?: AxeOptions;
+  links?: LinksOptions;
+  onProgress?: (event: { checkId: CheckId; phase: "start" | "done"; status?: CheckResult["status"] }) => void;
+}
+
+export interface AuditResult {
+  run: RunResult;
+  reportPath: string;
+  historyPath?: string;
+  diff?: RunDiff;
+  notes: string[];
+}
+
+// tabOrder can change the page (Escape closes modals, focus opens menus), so non-mutating axe runs before it.
+// Links runs last: it makes HTTP requests and could hit a sign-out URL.
+// NVDA checks re-sync via enterScope; a browse-mode SR check after tabOrder would also need exitFocusMode.
+const RUN_ORDER = ["headings", "landmarks", "axe", "tabOrder", "links"] as const;
+const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
+type ImplementedCheck = (typeof RUN_ORDER)[number];
+const MAX_ERROR = 300;
+
+const RUNNERS: Record<ImplementedCheck, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
+  headings: (s) => runHeadingsCheck(s),
+  landmarks: (s) => runLandmarksCheck(s),
+  tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
+  axe: (s, o) => runAxeCheck(s, o.axe),
+  links: (s, o) => runLinksCheck(s, o.links),
+};
+
+const isImplemented = (id: CheckId): id is ImplementedCheck => (RUN_ORDER as readonly string[]).includes(id);
+
+const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "").slice(0, MAX_ERROR) : "");
+
+const errorCode = (error: unknown) => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" ? ` (${code})` : "";
+};
+
+async function validate(opts: AuditOptions): Promise<ImplementedCheck[]> {
+  if (typeof opts.outDir !== "string" || !path.isAbsolute(opts.outDir)) throw new Error("runAudit: outDir must be an absolute path.");
+  if (opts.historyDir !== undefined && (typeof opts.historyDir !== "string" || !path.isAbsolute(opts.historyDir))) {
+    throw new Error("runAudit: historyDir must be an absolute path.");
+  }
+  const requested = opts.checks ?? RUN_ORDER;
+  if (requested.length === 0) throw new Error("runAudit: checks must not be empty.");
+  const seen = new Set<CheckId>();
+  for (const id of requested) {
+    if (!(CHECK_IDS as readonly unknown[]).includes(id)) throw new Error(`runAudit: unknown check "${String(id)}".`);
+    if (!isImplemented(id)) throw new Error(`Check ${id} is not available yet.`);
+    if (seen.has(id)) throw new Error(`runAudit: check ${id} is listed more than once.`);
+    seen.add(id);
+  }
+  if (seen.has("tabOrder")) validateTabOrderOptions(opts.tabOrder);
+  if (seen.has("axe")) validateAxeOptions(opts.axe);
+  if (seen.has("links")) validateLinksOptions(opts.links);
+  // Fail on an unwritable outDir before the browser and screen reader start.
+  try {
+    await mkdir(opts.outDir, { recursive: true });
+  } catch (error) {
+    // eslint-disable-next-line preserve-caught-error -- the cause's message would echo the local path.
+    throw new Error(`runAudit: outDir could not be created${errorCode(error)}.`);
+  }
+  return RUN_ORDER.filter((id) => seen.has(id));
+}
+
+export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): Promise<AuditResult> {
+  const checks = await validate(opts);
+  const { outDir, historyDir } = opts;
+  const notes: string[] = [];
+  const emit: NonNullable<AuditOptions["onProgress"]> = (event) => {
+    try {
+      const out = opts.onProgress?.(event) as unknown;
+      // An async callback's rejection must not become an unhandled rejection.
+      if (out instanceof Promise) out.catch(() => undefined);
+    } catch {
+      // Progress reporting never affects the audit.
+    }
+  };
+
+  let completed: { meta: Session["meta"]; results: CheckResult[] } | undefined;
+  const pending = withSession(
+    {
+      url: opts.url,
+      driver,
+      ...(opts.scope !== undefined && { scope: opts.scope }),
+      ...(opts.storageStatePath !== undefined && { storageStatePath: opts.storageStatePath }),
+      ...(opts.headless !== undefined && { headless: opts.headless }),
+    },
+    async (session) => {
+      const results: CheckResult[] = [];
+      for (const checkId of checks) {
+        emit({ checkId, phase: "start" });
+        let result: CheckResult;
+        try {
+          result = await RUNNERS[checkId](session, opts);
+        } catch (error) {
+          result = { checkId, status: "errored", error: firstLine(error) || `${checkId} check failed.`, transcript: [], issues: [] };
+        }
+        results.push(result);
+        emit({ checkId, phase: "done", status: result.status });
+      }
+
+      if (opts.screenshots !== false) {
+        try {
+          const shot = await captureScreenshots(session.page, results.flatMap((r) => r.issues), { outDir });
+          notes.push(...shot.notes);
+          const key = (i: Issue) => `${i.checkId}\u0000${i.fingerprint}`;
+          const paths = new Map<string, string>();
+          for (const i of shot.issues) if (i.screenshotPath !== undefined) paths.set(key(i), i.screenshotPath);
+          for (const [n, r] of results.entries()) {
+            results[n] = {
+              ...r,
+              issues: r.issues.map((i) => {
+                const screenshotPath = paths.get(key(i));
+                return screenshotPath === undefined ? i : { ...i, screenshotPath };
+              }),
+            };
+          }
+        } catch (error) {
+          notes.push(`Screenshots could not be captured: ${firstLine(error) || "unknown error"}`);
+        }
+      }
+      const out = { meta: session.meta, results };
+      completed = out;
+      return out;
+    },
+  );
+  try {
+    completed = await pending;
+  } catch (error) {
+    // withSession rethrows cleanup failures after a successful callback; keep the finished run.
+    if (completed === undefined) throw error;
+    notes.push(SHUTDOWN_NOTE);
+  }
+  const { meta, results } = completed;
+
+  const tester = opts.tester;
+  const authProfile = opts.authProfile ?? meta.authProfile;
+  const runMeta: RunMeta = {
+    toolVersion: VERSION,
+    url: meta.url,
+    ...(meta.scope !== undefined && { scope: meta.scope }),
+    checks,
+    screenReader: meta.screenReader,
+    browser: meta.browser,
+    startedAt: meta.startedAt,
+    finishedAt: new Date().toISOString(),
+    ...(tester !== undefined && { tester }),
+    ...(authProfile !== undefined && { authProfile }),
+  };
+  const run: RunResult = { schemaVersion: RUN_SCHEMA_VERSION, meta: runMeta, results };
+
+  let diff: RunDiff | undefined;
+  let historyPath: string | undefined;
+  if (historyDir !== undefined) {
+    let previous: RunResult | undefined;
+    try {
+      previous = await loadPreviousRun(historyDir, runMeta);
+    } catch (error) {
+      notes.push(`Previous run could not be loaded from the history directory${errorCode(error)}.`);
+    }
+    diff = diffRuns(run, previous);
+    try {
+      historyPath = await saveRun(historyDir, run);
+    } catch (error) {
+      notes.push(`This run could not be saved to the history directory${errorCode(error)}.`);
+    }
+  }
+
+  const model = buildReportModel(run, diff);
+  // buildReportModel stays pure; audit notes (screenshots, history) are appended here so the report shows them.
+  model.notes.push(...notes);
+  const reportPath = await writeReport(model, outDir);
+
+  return {
+    run,
+    reportPath,
+    ...(historyPath !== undefined && { historyPath }),
+    ...(diff !== undefined && { diff }),
+    notes,
+  };
+}

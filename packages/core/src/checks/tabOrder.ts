@@ -533,11 +533,17 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
   return issues;
 }
 
-export async function runTabOrderCheck(session: Session, opts: TabOrderOptions = {}): Promise<CheckResult> {
+/** Throws on invalid options; returns maxStops. */
+export function validateTabOrderOptions(opts: TabOrderOptions = {}): number {
   const maxStops = opts.maxStops ?? DEFAULT_MAX_STOPS;
   if (!Number.isInteger(maxStops) || maxStops < 1) {
     throw new Error(`runTabOrderCheck: maxStops must be a positive integer (got ${String(maxStops)}).`);
   }
+  return maxStops;
+}
+
+export async function runTabOrderCheck(session: Session, opts: TabOrderOptions = {}): Promise<CheckResult> {
+  const maxStops = validateTabOrderOptions(opts);
   const transcript: TranscriptStep[] = [];
   try {
     const issues = await check(session, transcript, maxStops, opts.reverse ?? true);

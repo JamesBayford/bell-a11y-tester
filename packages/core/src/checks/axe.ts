@@ -203,10 +203,26 @@ async function check(session: Session, transcript: TranscriptStep[], maxNodes: n
   return out.issues;
 }
 
+function positiveInteger(name: string, value: number): number {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`runAxeCheck: ${name} must be a positive integer (got ${String(value)}).`);
+  }
+  return value;
+}
+
+/** Throws on invalid options; returns the options with defaults applied. */
+export function validateAxeOptions(opts: AxeOptions = {}): Required<AxeOptions> {
+  return {
+    maxNodesPerRule: positiveInteger("maxNodesPerRule", opts.maxNodesPerRule ?? MAX_NODES),
+    timeoutMs: positiveInteger("timeoutMs", opts.timeoutMs ?? TIMEOUT_MS),
+  };
+}
+
 export async function runAxeCheck(session: Session, opts: AxeOptions = {}): Promise<CheckResult> {
+  const { maxNodesPerRule, timeoutMs } = validateAxeOptions(opts);
   const transcript: TranscriptStep[] = [];
   try {
-    const issues = await check(session, transcript, opts.maxNodesPerRule ?? MAX_NODES, opts.timeoutMs ?? TIMEOUT_MS);
+    const issues = await check(session, transcript, maxNodesPerRule, timeoutMs);
     return { checkId: "axe", status: "completed", transcript, issues };
   } catch (error) {
     // First line only, so stacks or quoted page text never reach the report.

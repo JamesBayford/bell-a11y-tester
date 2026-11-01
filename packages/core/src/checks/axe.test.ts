@@ -10,7 +10,7 @@ import { snippetSource } from "../ax/snippet.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { withSession, type Session } from "../runner/session.js";
 import type { CheckResult } from "../types.js";
-import { issuesFromAxeResults, runAxeCheck, wcagFromTags, type AxeOptions, type AxePageResult, type AxeRuleResult } from "./axe.js";
+import { issuesFromAxeResults, runAxeCheck, validateAxeOptions, wcagFromTags, type AxeOptions, type AxePageResult, type AxeRuleResult } from "./axe.js";
 
 const GOOD = new URL("../../test-fixtures/axe-good.html", import.meta.url).href;
 const BAD = new URL("../../test-fixtures/axe-bad.html", import.meta.url).href;
@@ -101,6 +101,32 @@ describe("wcagFromTags", () => {
     expect(wcagFromTags(["wcag22aa", "wcag258", "wcag2411"])).toEqual([]);
     expect(wcagFromTags(["wcag2a", "wcag111", "wcag412", "wcag111"])).toEqual(["1.1.1", "4.1.2"]);
     expect(wcagFromTags(["wcag2aaa", "wcag146", "best-practice"])).toEqual([]);
+  });
+});
+
+describe("validateAxeOptions", () => {
+  it("applies defaults and accepts positive integers", () => {
+    expect(validateAxeOptions()).toEqual({ maxNodesPerRule: 20, timeoutMs: 60_000 });
+    expect(validateAxeOptions({ maxNodesPerRule: 1, timeoutMs: 200 })).toEqual({ maxNodesPerRule: 1, timeoutMs: 200 });
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])("rejects timeoutMs and maxNodesPerRule of %s", (value) => {
+    expect(() => validateAxeOptions({ timeoutMs: value })).toThrow(
+      `runAxeCheck: timeoutMs must be a positive integer (got ${String(value)}).`,
+    );
+    expect(() => validateAxeOptions({ maxNodesPerRule: value })).toThrow(
+      `runAxeCheck: maxNodesPerRule must be a positive integer (got ${String(value)}).`,
+    );
+  });
+
+  it("runAxeCheck rejects invalid options before touching the session", async () => {
+    const session = new Proxy({} as Session, {
+      get() {
+        throw new Error("session was used");
+      },
+    });
+    await expect(runAxeCheck(session, { timeoutMs: 0 })).rejects.toThrow(/timeoutMs must be a positive integer/);
+    await expect(runAxeCheck(session, { maxNodesPerRule: -3 })).rejects.toThrow(/maxNodesPerRule must be a positive integer/);
   });
 });
 

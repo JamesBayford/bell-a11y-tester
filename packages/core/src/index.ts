@@ -1,4 +1,4 @@
-export const VERSION = "0.1.0";
+export { VERSION } from "./version.js";
 export * from "./ax/buildExpectations.js";
 export * from "./ax/selector.js";
 export * from "./ax/snippet.js";
@@ -18,6 +18,7 @@ export * from "./report/html.js";
 export * from "./report/model.js";
 export * from "./report/screenshots.js";
 export * from "./rules/rules.js";
+export * from "./runner/audit.js";
 export * from "./runner/session.js";
 export * from "./speech/matchExpectation.js";
 export * from "./speech/nvdaVocab.en.js";

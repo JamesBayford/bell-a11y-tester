@@ -420,14 +420,23 @@ function positiveInteger(name: string, value: number): number {
   return value;
 }
 
-export async function runLinksCheck(session: Session, opts: LinksOptions = {}): Promise<CheckResult> {
-  const limits: Limits = {
+function limitsFor(opts: LinksOptions): Limits {
+  return {
     maxLinks: positiveInteger("maxLinks", opts.maxLinks ?? MAX_LINKS),
     maxUrls: positiveInteger("maxUrls", opts.maxUrls ?? MAX_URLS),
     concurrency: positiveInteger("concurrency", opts.concurrency ?? CONCURRENCY),
     requestTimeoutMs: positiveInteger("requestTimeoutMs", opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS),
     totalTimeoutMs: positiveInteger("totalTimeoutMs", opts.totalTimeoutMs ?? TOTAL_TIMEOUT_MS),
   };
+}
+
+/** Throws on invalid options. */
+export function validateLinksOptions(opts: LinksOptions = {}): void {
+  limitsFor(opts);
+}
+
+export async function runLinksCheck(session: Session, opts: LinksOptions = {}): Promise<CheckResult> {
+  const limits = limitsFor(opts);
   const transcript: TranscriptStep[] = [];
   try {
     const issues = await check(session, transcript, opts, limits);
