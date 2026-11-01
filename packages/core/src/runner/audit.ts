@@ -34,6 +34,8 @@ export interface AuditOptions {
   tabOrder?: TabOrderOptions;
   axe?: AxeOptions;
   links?: LinksOptions;
+  /** Default false: the forms check presses each form's submit button. Use only on test environments. */
+  submitForms?: boolean;
   onProgress?: (event: { checkId: CheckId; phase: "start" | "done"; status?: CheckResult["status"] }) => void;
 }
 
@@ -48,7 +50,7 @@ export interface AuditResult {
 // tabOrder can change the page (Escape closes modals, focus opens menus), so non-mutating axe runs before it.
 // Links runs last: it makes HTTP requests and could hit a sign-out URL.
 // NVDA checks re-sync via enterScope; a browse-mode SR check after tabOrder would also need exitFocusMode.
-// forms is a read-only browse-mode walk, so it runs with the other NVDA walks before tabOrder.
+// forms is a browse-mode walk (its opt-in submit probe reloads the page after each form), so it runs with the other NVDA walks before tabOrder.
 const RUN_ORDER = ["headings", "landmarks", "forms", "axe", "tabOrder", "links"] as const;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 export type ImplementedCheck = (typeof RUN_ORDER)[number];
@@ -57,7 +59,7 @@ const MAX_ERROR = 300;
 const RUNNERS: Record<ImplementedCheck, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
   headings: (s) => runHeadingsCheck(s),
   landmarks: (s) => runLandmarksCheck(s),
-  forms: (s) => runFormsCheck(s),
+  forms: (s, o) => runFormsCheck(s, { submitForms: o.submitForms === true }),
   tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
   axe: (s, o) => runAxeCheck(s, o.axe),
   links: (s, o) => runLinksCheck(s, o.links),
@@ -99,6 +101,9 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<Implemen
   if (seen.has("tabOrder")) validateTabOrderOptions(opts.tabOrder);
   if (seen.has("axe")) validateAxeOptions(opts.axe);
   if (seen.has("links")) validateLinksOptions(opts.links);
+  if (opts.submitForms !== undefined && typeof opts.submitForms !== "boolean") {
+    throw new Error("runAudit: submitForms must be true or false.");
+  }
   // Fail on an unwritable outDir before the browser and screen reader start.
   try {
     await mkdir(opts.outDir, { recursive: true });

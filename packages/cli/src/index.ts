@@ -44,6 +44,8 @@ Options:
   --auth-profile <name>   Auth profile label (default: storage-state file name).
   --no-screenshots        Do not capture issue screenshots.
   --max-stops <n>         Tab order check stop limit (positive integer).
+  --submit-forms          Press each form's submit button to test error handling.
+                          Requests other than GET are blocked, but use only on test environments.
   -h, --help              Show this help.
   --version               Show the version.
 
@@ -69,6 +71,7 @@ const OPTIONS = {
   "auth-profile": { type: "string" },
   "no-screenshots": { type: "boolean" },
   "max-stops": { type: "string" },
+  "submit-forms": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const satisfies ParseArgsConfig["options"];
@@ -114,6 +117,7 @@ function toAuditOptions(v: CliValues, cwd: string): AuditOptions {
   if (v.checks !== undefined) opts.checks = parseChecks(v.checks);
   if (v["no-screenshots"] === true) opts.screenshots = false;
   if (v["max-stops"] !== undefined) opts.tabOrder = { maxStops: parseInteger("--max-stops", v["max-stops"]) };
+  if (v["submit-forms"] === true) opts.submitForms = true;
   return opts;
 }
 

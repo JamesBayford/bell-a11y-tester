@@ -95,7 +95,7 @@ describe("runFormsCheck", () => {
     expect(result.status).toBe("completed");
     expect(result.issues).toEqual([]);
     expect(driver.calls).toBe(GOOD_FIELDS + 2);
-    expect(result.transcript.map((s) => s.result)).toEqual([...Array<string>(GOOD_FIELDS).fill("pass"), "info", "info"]);
+    expect(result.transcript.map((s) => s.result)).toEqual([...Array<string>(GOOD_FIELDS).fill("pass"), "info", "info", "info"]);
     expect(result.transcript[1]).toMatchObject({
       index: 1,
       checkId: "forms",
@@ -114,8 +114,17 @@ describe("runFormsCheck", () => {
       "#comments",
       undefined,
       undefined,
+      undefined,
     ]);
-    expect(result.transcript.at(-1)).toMatchObject({ spoken: "no next form field", result: "info" });
+    expect(result.transcript.at(-2)).toMatchObject({ spoken: "no next form field", result: "info" });
+    expect(result.transcript.at(-1)).toEqual({
+      index: GOOD_FIELDS + 2,
+      checkId: "forms",
+      action: "Submit probe",
+      spoken: "",
+      expected: "Skipped (enable with --submit-forms)",
+      result: "info",
+    });
   });
 
   it("bad page: exact rule ids per selector", async () => {
@@ -128,7 +137,7 @@ describe("runFormsCheck", () => {
       ["form-field-no-label", "#terms"],
       ["form-required-not-announced", "#postal"],
     ]);
-    expect(result.transcript.map((s) => s.result)).toEqual(["pass", "pass", "pass", "fail", "fail", "fail", "info", "info"]);
+    expect(result.transcript.map((s) => s.result)).toEqual(["pass", "pass", "pass", "fail", "fail", "fail", "info", "info", "info"]);
     expect(issuesFor(result, "form-field-no-label").find((i) => i.element?.selector === "#no-label")).toMatchObject({
       outcome: "fail",
       severity: "critical",
@@ -215,11 +224,14 @@ describe("runFormsCheck", () => {
     );
   });
 
-  it("no form fields: one info step and no presses", async () => {
+  it("no form fields: one info step, the skipped submit probe, and no presses", async () => {
     const url = await page("none.html", '<p>No form here</p><button type="button">Go</button><div aria-hidden="true"><input aria-label="Hidden"></div>');
     const { result, driver } = await run(url, scripted([]));
     expect(result).toMatchObject({ checkId: "forms", status: "completed", issues: [] });
-    expect(result.transcript).toEqual([{ index: 0, checkId: "forms", action: "No form fields found", spoken: "", result: "info" }]);
+    expect(result.transcript).toEqual([
+      { index: 0, checkId: "forms", action: "No form fields found", spoken: "", result: "info" },
+      { index: 1, checkId: "forms", action: "Submit probe", spoken: "", expected: "Skipped (enable with --submit-forms)", result: "info" },
+    ]);
     expect(driver.calls).toBe(0);
   });
 
@@ -237,7 +249,7 @@ describe("runFormsCheck", () => {
     const { result, driver } = await run(BAD, scripted(speech), "#details");
     expect(driver.calls).toBe(3);
     expect(bySelector(result)).toEqual([["form-required-not-announced", "#postal"]]);
-    expect(result.transcript.at(-1)).toMatchObject({ spoken: "Phone number, edit", result: "info" });
+    expect(result.transcript.at(-2)).toMatchObject({ spoken: "Phone number, edit", result: "info" });
     expect(result.issues[0]?.stepsToReproduce[3]).toBe('Press F repeatedly from the start of the section matching "#details"');
   });
 
@@ -263,7 +275,7 @@ describe("runFormsCheck", () => {
     const { result, driver } = await run(GOOD, () => ["Send, button"]);
     expect(driver.calls).toBe(GOOD_FIELDS + 5);
     expect(result.status).toBe("completed");
-    expect(result.transcript).toHaveLength(GOOD_FIELDS + 5);
+    expect(result.transcript).toHaveLength(GOOD_FIELDS + 6);
     expect(ruleIds(result)).toEqual(["form-required-not-announced"]);
   });
 

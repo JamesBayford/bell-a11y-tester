@@ -4,13 +4,20 @@ import { matchExpectation, type SpeechExpectation } from "../speech/matchExpecta
 import { ARIA_ROLE_TO_NVDA_LABELS } from "../speech/nvdaVocab.en.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { CheckResult, Issue, TranscriptStep } from "../types.js";
+import { runSubmitProbe } from "./formsSubmit.js";
 import { elementRef, makeIssue } from "./issue.js";
+
+export interface FormsOptions {
+  /** Default false: press each form's submit button (non-GET requests and page navigations are blocked). */
+  submitForms?: boolean;
+}
 
 const ACTION = "F (next form field)";
 const NO_NEXT_FIELD = /^no next form field/;
 const EXTRA_STEPS = 5;
 const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "spinbutton", "slider"]);
 const LOOKS_REQUIRED = /\*|\b(?:required|requise?s?|obligatoires?)\b/i;
+const SKIPPED = "Skipped (enable with --submit-forms)";
 
 interface Match {
   step: number;
@@ -27,7 +34,7 @@ const spokenRole = (e: ElementExpectation) => ARIA_ROLE_TO_NVDA_LABELS[e.role]?.
 const describeField = (e: ElementExpectation) =>
   `${e.role} ${hasName(e) ? `"${e.name}"` : "with no name"}${isRequired(e) ? ", required" : ""}`;
 
-async function check(session: Session, transcript: TranscriptStep[]): Promise<Issue[]> {
+async function walk(session: Session, transcript: TranscriptStep[]): Promise<Issue[]> {
   const { page, driver, scope } = session;
   const fields = (await buildExpectations(page, scope === undefined ? {} : { scope })).filter(isVisibleField);
   if (fields.length === 0) {
@@ -136,10 +143,17 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
   return issues;
 }
 
-export async function runFormsCheck(session: Session): Promise<CheckResult> {
+async function check(session: Session, transcript: TranscriptStep[], submitForms: boolean): Promise<Issue[]> {
+  const issues = await walk(session, transcript);
+  if (submitForms) return [...issues, ...(await runSubmitProbe(session, transcript))];
+  transcript.push({ index: transcript.length, checkId: "forms", action: "Submit probe", spoken: "", expected: SKIPPED, result: "info" });
+  return issues;
+}
+
+export async function runFormsCheck(session: Session, opts: FormsOptions = {}): Promise<CheckResult> {
   const transcript: TranscriptStep[] = [];
   try {
-    const issues = await check(session, transcript);
+    const issues = await check(session, transcript, opts.submitForms === true);
     return { checkId: "forms", status: "completed", transcript, issues };
   } catch (error) {
     // First line only, so stacks or quoted page text never reach the report.

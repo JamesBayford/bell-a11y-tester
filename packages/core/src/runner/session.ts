@@ -564,7 +564,8 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
   let driverStartAttempted = false;
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
-    const context = await browser.newContext({ viewport: VIEWPORT, ...(storageState && { storageState }) });
+    // Service worker requests bypass Playwright routing (the --submit-forms guard relies on it).
+    const context = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: "block", ...(storageState && { storageState }) });
     const page = await context.newPage();
     await navigate(page, url, timeoutMs);
     if (scope !== undefined) await assertSingleScope(page, scope);

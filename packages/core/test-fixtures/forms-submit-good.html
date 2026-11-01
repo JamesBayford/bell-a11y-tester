@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Forms submit good fixture</title></head>
+<body>
+  <main>
+    <h1>Sign up</h1>
+    <form id="signup" action="/signup" method="post" novalidate>
+      <div>
+        <label for="name">Name</label>
+        <input id="name" type="text" required aria-describedby="name-error">
+        <p id="name-error"></p>
+      </div>
+      <div>
+        <label for="email">Email</label>
+        <input id="email" type="email" required aria-describedby="email-error">
+        <p id="email-error"></p>
+      </div>
+      <button type="submit">Create account</button>
+    </form>
+  </main>
+  <script>
+    document.getElementById("signup").addEventListener("submit", function (event) {
+      var messages = {
+        name: "Enter your full name, for example Jane Smith",
+        email: "Enter your email in the format name@example.com"
+      };
+      var first = null;
+      ["name", "email"].forEach(function (id) {
+        var field = document.getElementById(id);
+        var error = document.getElementById(id + "-error");
+        if (field.value.trim() === "") {
+          field.setAttribute("aria-invalid", "true");
+          error.textContent = messages[id];
+          if (first === null) first = field;
+        } else {
+          field.removeAttribute("aria-invalid");
+          error.textContent = "";
+        }
+      });
+      if (first !== null) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+  </script>
+</body>
+</html>

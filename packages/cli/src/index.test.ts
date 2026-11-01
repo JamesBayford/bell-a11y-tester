@@ -125,6 +125,12 @@ describe("main: usage errors", () => {
     expect(t.runAudit).not.toHaveBeenCalled();
   });
 
+  it.each(["--submit-forms=true", "--submit-forms=yes"])("returns 2 for %j because --submit-forms takes no value", async (flag) => {
+    const t = setup();
+    expect(await main(["--url", "https://example.com/", flag], t.deps)).toBe(2);
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
   it("returns 2 on a non-Windows platform without creating a driver", async () => {
     const t = setup(undefined, { platform: "linux" });
     expect(await main(["--url", "https://example.com/"], t.deps)).toBe(2);
@@ -152,6 +158,19 @@ describe("main: options mapping", () => {
     expect(opts?.outDir).toBe(path.resolve(CWD, "../reports"));
     expect(opts?.historyDir).toBeUndefined();
     expect(opts?.screenshots).toBeUndefined();
+    expect(opts?.submitForms).toBeUndefined();
+  });
+
+  it("maps --submit-forms to submitForms: true and documents it", async () => {
+    const t = setup();
+    await main(["--url", "https://example.com/", "--submit-forms"], t.deps);
+    expect(t.optsPassed()?.submitForms).toBe(true);
+    const help = setup();
+    await main(["--help"], help.deps);
+    expect(help.out.join("\n")).toContain(
+      "--submit-forms          Press each form's submit button to test error handling.\n" +
+        "                          Requests other than GET are blocked, but use only on test environments.",
+    );
   });
 
   it("maps --checks, --max-stops, --no-screenshots, --scope, --tester and --auth-profile", async () => {

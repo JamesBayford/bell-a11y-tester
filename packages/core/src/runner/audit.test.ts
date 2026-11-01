@@ -144,6 +144,14 @@ describe("runAudit validation", () => {
     expect(driver.starts).toBe(0);
   });
 
+  it.each(["yes", 1, null])("rejects submitForms %j before starting the driver", async (submitForms) => {
+    const driver = new FakeDriver();
+    await expect(audit({ submitForms: submitForms as unknown as boolean }, driver)).rejects.toThrow(
+      "runAudit: submitForms must be true or false.",
+    );
+    expect(driver.starts).toBe(0);
+  });
+
   it("rejects an outDir that cannot be created before starting the driver", async () => {
     const file = path.join(tmp, `a-file-${dirs++}`);
     await writeFile(file, "not a directory");

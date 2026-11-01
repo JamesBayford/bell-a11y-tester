@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Forms submit bad fixture</title></head>
+<body>
+  <main>
+    <h1>Contact us</h1>
+    <form id="contact" action="/contact" method="post" novalidate>
+      <div>
+        <label for="phone">Phone number</label>
+        <input id="phone" type="tel">
+      </div>
+      <div id="contact-error" style="color: #c00"></div>
+      <button type="submit">Send message</button>
+    </form>
+    <h2>Newsletter</h2>
+    <form id="newsletter" action="/save" method="post">
+      <div>
+        <label for="topic">Topic</label>
+        <input id="topic" type="text">
+      </div>
+      <button>Subscribe</button>
+    </form>
+  </main>
+  <script>
+    document.getElementById("contact").addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (document.getElementById("phone").value.trim() === "") {
+        document.getElementById("contact-error").textContent = "Phone number is missing. Enter a 10-digit number like 416 555 0123";
+      }
+    });
+  </script>
+</body>
+</html>
