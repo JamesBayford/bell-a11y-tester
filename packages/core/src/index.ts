@@ -3,6 +3,7 @@ export * from "./ax/buildExpectations.js";
 export * from "./ax/selector.js";
 export * from "./ax/snippet.js";
 export * from "./checks/axe.js";
+export * from "./checks/forms.js";
 export * from "./checks/headings.js";
 export * from "./checks/issue.js";
 export * from "./checks/landmarks.js";

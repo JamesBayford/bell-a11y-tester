@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { runAxeCheck, validateAxeOptions, type AxeOptions } from "../checks/axe.js";
+import { runFormsCheck } from "../checks/forms.js";
 import { runHeadingsCheck } from "../checks/headings.js";
 import { runLandmarksCheck } from "../checks/landmarks.js";
 import { runLinksCheck, validateLinksOptions, type LinksOptions } from "../checks/links.js";
@@ -47,7 +48,8 @@ export interface AuditResult {
 // tabOrder can change the page (Escape closes modals, focus opens menus), so non-mutating axe runs before it.
 // Links runs last: it makes HTTP requests and could hit a sign-out URL.
 // NVDA checks re-sync via enterScope; a browse-mode SR check after tabOrder would also need exitFocusMode.
-const RUN_ORDER = ["headings", "landmarks", "axe", "tabOrder", "links"] as const;
+// forms is a read-only browse-mode walk, so it runs with the other NVDA walks before tabOrder.
+const RUN_ORDER = ["headings", "landmarks", "forms", "axe", "tabOrder", "links"] as const;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 export type ImplementedCheck = (typeof RUN_ORDER)[number];
 const MAX_ERROR = 300;
@@ -55,6 +57,7 @@ const MAX_ERROR = 300;
 const RUNNERS: Record<ImplementedCheck, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
   headings: (s) => runHeadingsCheck(s),
   landmarks: (s) => runLandmarksCheck(s),
+  forms: (s) => runFormsCheck(s),
   tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
   axe: (s, o) => runAxeCheck(s, o.axe),
   links: (s, o) => runLinksCheck(s, o.links),

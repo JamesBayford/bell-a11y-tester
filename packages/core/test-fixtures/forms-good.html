@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Forms good fixture</title></head>
+<body>
+  <main>
+    <h1>Contact us</h1>
+    <form action="#" onsubmit="return false">
+      <label for="full-name">Full name</label>
+      <input id="full-name" type="text">
+      <label for="email">Email *</label>
+      <input id="email" type="email" required>
+      <label for="province">Province</label>
+      <select id="province">
+        <option>Ontario</option>
+        <option>Quebec</option>
+      </select>
+      <label><input id="offers" type="checkbox"> Send me offers</label>
+      <fieldset>
+        <legend>Contact preference</legend>
+        <label><input id="by-email" type="radio" name="pref"> By email</label>
+        <label><input id="by-phone" type="radio" name="pref"> By phone</label>
+      </fieldset>
+      <label for="comments">Comments</label>
+      <textarea id="comments"></textarea>
+      <button type="submit">Send</button>
+    </form>
+  </main>
+</body>
+</html>

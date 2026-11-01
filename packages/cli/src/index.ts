@@ -36,7 +36,7 @@ Options:
   --scope <selector>      CSS selector of the single region to test.
   --storage-state <file>  Playwright storageState JSON for a signed-in session.
   --checks <ids>          Comma-separated check ids (default: all available):
-                          headings, landmarks, axe, tabOrder, links.
+                          headings, landmarks, forms, axe, tabOrder, links.
   --out <dir>             Report directory (default: ./${DEFAULT_OUT}).
   --history <dir>         Compare with the previous run in <dir> and save this run there.
                           History is off unless this flag is given.

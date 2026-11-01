@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Forms bad fixture</title></head>
+<body>
+  <main>
+    <h1>Contact us</h1>
+    <form action="#" onsubmit="return false">
+      <div id="details">
+        <label for="postal">Postal code *</label>
+        <input id="postal" type="text">
+        <label for="account">Account number</label>
+        <input id="account" type="text" aria-required="true">
+      </div>
+      <!-- Chromium uses the placeholder as the accessible name, so this is not a form-field-no-label case. -->
+      <input id="phone" type="tel" placeholder="Phone number">
+      <input id="no-label" type="text">
+      <input id="terms" type="checkbox"> I agree to the terms
+      <div id="custom" role="textbox" tabindex="0"></div>
+      <button type="submit">Send</button>
+    </form>
+  </main>
+</body>
+</html>

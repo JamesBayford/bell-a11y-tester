@@ -37,7 +37,7 @@ vi.mock("../checks/landmarks.js", async (importOriginal) => {
   };
 });
 
-const RUN_ORDER: CheckId[] = ["headings", "landmarks", "axe", "tabOrder", "links"];
+const RUN_ORDER: CheckId[] = ["headings", "landmarks", "forms", "axe", "tabOrder", "links"];
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 const GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const BODY =
@@ -108,7 +108,7 @@ afterEach(() => {
 describe("runAudit validation", () => {
   it("rejects a check that is not available yet before starting the browser or driver", async () => {
     const driver = new FakeDriver();
-    await expect(audit({ checks: ["headings", "forms"] }, driver)).rejects.toThrow("Check forms is not available yet");
+    await expect(audit({ checks: ["headings", "quickNav"] }, driver)).rejects.toThrow("Check quickNav is not available yet");
     expect(driver.starts).toBe(0);
   });
 
@@ -165,7 +165,7 @@ describe("runAudit", { timeout: 60_000 }, () => {
       tester: "QA",
     });
     expect(run.results.map((r) => r.checkId)).toEqual(RUN_ORDER);
-    expect(run.results.map((r) => r.status)).toEqual(["completed", "completed", "completed", "completed", "completed"]);
+    expect(run.results.map((r) => r.status)).toEqual(["completed", "completed", "completed", "completed", "completed", "completed"]);
     expect(run.schemaVersion).toBe(RUN_SCHEMA_VERSION);
     expect(run.meta).toMatchObject({ checks: RUN_ORDER, toolVersion: VERSION, tester: "QA", screenReader: { name: "NVDA", version: "fake-1" } });
     expect(Date.parse(run.meta.finishedAt)).toBeGreaterThanOrEqual(Date.parse(run.meta.startedAt));
