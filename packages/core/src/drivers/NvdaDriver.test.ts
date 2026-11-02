@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   relayClose: vi.fn(() => Promise.resolve()),
   followerJoined: vi.fn<() => Promise<void>>(() => Promise.reject(new Error("NVDA did not connect"))),
   foreground: vi.fn<(titlePrefix: string, timeoutMs?: number) => Promise<PlaceResult>>(),
+  escapeShield: vi.fn((_page: unknown, fn: () => Promise<unknown>) => fn()),
   speech: [] as string[],
 }));
 
@@ -36,6 +37,8 @@ vi.mock("node:child_process", () => ({
 }));
 
 vi.mock("./foregroundWindow.js", () => ({ placeBehindForeground: mocks.foreground, FOREGROUND_TIMEOUT_MS: 10_000 }));
+
+vi.mock("../util/escapeShield.js", () => ({ withEscapeShield: mocks.escapeShield }));
 
 vi.mock("../nvda/loopbackRelay.js", () => ({
   loadNvdaRelayCert: () => ({ certPem: "", keyPem: "", fingerprint: "" }),
@@ -250,9 +253,49 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     const { driver, events } = await startedDriver({});
     await driver.exitFocusMode();
     expect(events).toEqual(["exitFocusMode"]);
+    expect(mocks.escapeShield).not.toHaveBeenCalled();
     expect(await driver.spokenLog()).toEqual([]);
     await driver.stop();
     await expect(driver.exitFocusMode()).rejects.toThrow("NvdaDriver is not started.");
+  });
+
+  it("shields the page from Escape only around exitFocusMode", async () => {
+    const { driver, events, page } = await startedDriver({ initiallyOurs: true });
+    mocks.escapeShield.mockImplementationOnce(async (_page, fn) => {
+      events.push("shield:on");
+      try {
+        return await fn();
+      } finally {
+        events.push("shield:off");
+      }
+    });
+    await driver.focusWebContent(page);
+    expect(events).toEqual(["reportTitle", "shield:on", "exitFocusMode", "shield:off", "press:Control+Home"]);
+    expect(mocks.escapeShield).toHaveBeenCalledTimes(1);
+    expect(mocks.escapeShield.mock.calls[0]?.[0]).toBe(page);
+    await driver.stop();
+  });
+
+  it("removes the Escape shield and skips Control+Home when exitFocusMode throws", async () => {
+    const { driver, events, page } = await startedDriver({ initiallyOurs: true });
+    const { nvda } = await import("@guidepup/guidepup");
+    const perform = mocks.nvdaPerform.getMockImplementation();
+    mocks.nvdaPerform.mockImplementation((command, options) => {
+      if (command !== nvda.keyboardCommands.exitFocusMode) return perform?.(command, options) ?? Promise.resolve();
+      events.push("exitFocusMode");
+      return Promise.reject(new Error("exit failed"));
+    });
+    mocks.escapeShield.mockImplementationOnce(async (_page, fn) => {
+      events.push("shield:on");
+      try {
+        return await fn();
+      } finally {
+        events.push("shield:off");
+      }
+    });
+    await expect(driver.focusWebContent(page)).rejects.toThrow("exit failed");
+    expect(events).toEqual(["reportTitle", "shield:on", "exitFocusMode", "shield:off"]);
+    await driver.stop();
   });
 
   it("places the window behind the foreground, presses Alt+Escape once, then leaves focus mode and goes to the top", async () => {

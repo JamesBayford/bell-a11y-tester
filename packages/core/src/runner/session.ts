@@ -8,6 +8,7 @@ import { activateWindow, type ActivateResult } from "../drivers/foregroundWindow
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import type { RunMeta } from "../types.js";
 import { uniqueMarker } from "../util/marker.js";
+import { withEscapeShield } from "../util/escapeShield.js";
 import { withMarkerTitle } from "../util/markerTitle.js";
 import { redactUrl } from "../util/redactUrl.js";
 
@@ -492,7 +493,8 @@ function createSession(page: Page, driver: ScreenReaderDriver, scope: string | u
           sentinel.setAttribute("aria-label", label);
           sentinel.setAttribute("style", style);
           if (target) target.before(sentinel);
-          else document.body.prepend(sentinel);
+          // Everything outside an open modal dialog is inert, so the sentinel could not take focus there.
+          else (document.querySelector("dialog:modal") ?? document.body).prepend(sentinel);
           sentinel.focus();
         },
         { sel: scope ?? null, tag: SENTINEL_TAG, style: SENTINEL_STYLE, label: marker },
@@ -569,10 +571,13 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
     const page = await context.newPage();
     await navigate(page, url, timeoutMs);
     if (scope !== undefined) await assertSingleScope(page, scope);
-    await activateBrowserWindow(page, headless);
-    driverStartAttempted = true;
-    await driver.start();
-    await driver.focusWebContent(page);
+    // Window activation and NVDA start-up send Escape-like keys that would close dialogs open at load.
+    await withEscapeShield(page, async () => {
+      await activateBrowserWindow(page, headless);
+      driverStartAttempted = true;
+      await driver.start();
+      await driver.focusWebContent(page);
+    });
     const meta: Session["meta"] = {
       url: redactUrl(url),
       ...(scope !== undefined && { scope }),

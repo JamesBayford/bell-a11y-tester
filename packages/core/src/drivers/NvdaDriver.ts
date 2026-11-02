@@ -9,6 +9,7 @@ import {
   startLoopbackRelay,
   type LoopbackRelay,
 } from "../nvda/loopbackRelay.js";
+import { withEscapeShield } from "../util/escapeShield.js";
 import { MARKER_TITLE_TIMEOUT_MS, withMarkerTitle } from "../util/markerTitle.js";
 import { redactUrl } from "../util/redactUrl.js";
 import { FOREGROUND_TIMEOUT_MS, placeBehindForeground, type PlaceResult } from "./foregroundWindow.js";
@@ -33,8 +34,8 @@ const PAGE_STEP_MS = 5_000;
 const POST_DEADLINE_MS = FOREGROUND_TIMEOUT_FLOOR_MS + 2 * NVDA_STEP_MS;
 // bringToFront + title set/restore + marker-title wait + deadline + post-deadline work.
 const FOREGROUND_CALL_MS = 3 * PAGE_STEP_MS + MARKER_TITLE_TIMEOUT_MS + DEFAULT_FOCUS_TIMEOUT_MS + POST_DEADLINE_MS;
-// Worst case with default options; plus exitFocusMode and Control+Home.
-export const FOCUS_CALL_BOUND_MS = FOREGROUND_CALL_MS + 2 * NVDA_STEP_MS;
+// Worst case with default options; plus the shielded exitFocusMode (2 page calls) and Control+Home.
+export const FOCUS_CALL_BOUND_MS = FOREGROUND_CALL_MS + 2 * PAGE_STEP_MS + 2 * NVDA_STEP_MS;
 // Deadline + one recovery (which extends it) + refocus + up to three probes past the deadline.
 export const WAIT_FOR_FOCUS_CALL_BOUND_MS =
   DEFAULT_WAIT_FOR_FOCUS_TIMEOUT_MS + FOREGROUND_CALL_MS + PAGE_STEP_MS + 3 * NVDA_STEP_MS;
@@ -312,7 +313,8 @@ export class NvdaDriver implements ScreenReaderDriver {
         );
       }
       debugFocus(`focusWebContent focused ${probeSummary(classes, startedAt)}; ${switches}`);
-      await nvda.perform(nvda.keyboardCommands.exitFocusMode, { capture: false });
+      // NVDA passes this Escape to the page, where it would close an open dialog.
+      await withEscapeShield(page, () => nvda.perform(nvda.keyboardCommands.exitFocusMode, { capture: false }));
       await this.press("Control+Home");
     });
   }

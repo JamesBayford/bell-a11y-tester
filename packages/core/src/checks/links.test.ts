@@ -287,6 +287,14 @@ describe("runLinksCheck", { timeout: 30_000 }, () => {
     expect(fetched).toEqual([`${base}/missing`]);
   });
 
+  it("skips links inside Storybook's hidden boilerplate containers", async () => {
+    const url = page('<div class="sb-nopreview" style="display:none"><p><a id="sb" href="/gone">docs</a></p></div><a id="real" href="/missing">a</a>');
+    const { result, fetched } = await run(url);
+    expect(selectors(result)).toEqual(["#real"]);
+    expect(fetched).toEqual([`${base}/missing`]);
+    expect(actions(result)[0]).toBe("Checking 1 link (1 unique URL)");
+  });
+
   it("finds links in open shadow roots and area elements but not in templates", async () => {
     const shadow =
       '<script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = \'<a id="sh" href="/missing">s</a>\';</script>';

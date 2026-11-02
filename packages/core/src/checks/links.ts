@@ -90,6 +90,9 @@ function maySignOut(url: URL): boolean {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+// Hidden containers Storybook adds to every story iframe; their links are not the story's content.
+const TOOL_CHROME_SELECTOR = ".sb-nopreview, .sb-errordisplay, .sb-preparing-story, .sb-preparing-docs";
+
 // Called with (scopeSelector or null, maxLinks); resolves to a PageScan.
 const SCAN_FN = `function (scopeSel, maxLinks) {
   var uniqueSelector = (${uniqueSelectorSource});
@@ -110,6 +113,7 @@ const SCAN_FN = `function (scopeSel, maxLinks) {
     if (root.shadowRoot) walk(root.shadowRoot);
   }
   walk(root);
+  found = found.filter(function (el) { return !el.closest(${JSON.stringify(TOOL_CHROME_SELECTOR)}); });
   // Browsers resolve fragments in the document only, never inside shadow roots.
   function hasTarget(frag) {
     var ids = [frag];

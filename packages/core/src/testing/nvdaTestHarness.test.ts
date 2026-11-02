@@ -22,8 +22,8 @@ describe("partitionNvdaProcesses", () => {
 
 describe("nvdaTestTimeout", () => {
   it("pins the per-call bounds derived from the driver's deadlines", () => {
-    // 3 page steps + title wait + deadline + (floor + 2 NVDA steps) + 2 NVDA steps.
-    expect(FOCUS_CALL_BOUND_MS).toBe(15_000 + 5_000 + 45_000 + 6_000 + 5_000);
+    // 3 page steps + title wait + deadline + (floor + 2 NVDA steps) + 2 shield page steps + 2 NVDA steps.
+    expect(FOCUS_CALL_BOUND_MS).toBe(15_000 + 5_000 + 45_000 + 6_000 + 10_000 + 5_000);
     // Deadline + recovery foreground call + refocus + 3 NVDA steps.
     expect(WAIT_FOR_FOCUS_CALL_BOUND_MS).toBe(20_000 + 71_000 + 5_000 + 7_500);
   });

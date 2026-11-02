@@ -339,6 +339,31 @@ describe("Session", () => {
     });
   });
 
+  it("enterScope without a scope puts the sentinel inside an open modal dialog", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        '<!doctype html><html lang="en"><body><button id="outside">Out</button>' +
+          '<dialog id="d" aria-modal="true" closedby="any" aria-label="D"><button id="in">In</button></dialog>' +
+          '<script>document.getElementById("d").showModal();</script></body></html>',
+      );
+      await s.enterScope();
+      const state = await s.page.evaluate(() => {
+        const sentinel = document.querySelector("bell-a11y-sentinel");
+        return {
+          count: document.querySelectorAll("bell-a11y-sentinel").length,
+          firstInDialog: document.getElementById("d")?.firstChild === sentinel,
+          activeIsSentinel: sentinel !== null && document.activeElement === sentinel,
+          dialogOpen: (document.getElementById("d") as HTMLDialogElement | null)?.open ?? null,
+          label: sentinel?.getAttribute("aria-label") ?? null,
+        };
+      });
+      expect(state).toMatchObject({ count: 1, firstInDialog: true, activeIsSentinel: true, dialogOpen: true });
+      expect(log.at(-1)).toBe(`waitForFocus:${state.label}`);
+      await s.page.keyboard.press("Tab");
+      expect(await activeId(s.page)).toBe("in");
+    });
+  });
+
   it("enterScope gives waitForFocus the page and a refocus that fires a fresh focus event on the sentinel", async () => {
     const driver = new FakeDriver(log);
     await withSession(opts({ driver, scope: "#tile" }), async (s) => {
