@@ -208,6 +208,12 @@ describe("matchExpectation: symbols NVDA speaks as words", () => {
     expect(matchExpectation("Internet or TV, heading", { name: "Internet & TV", role: "heading" }).ok).toBe(false);
   });
 
+  it("a name built from several text nodes matches NVDA's comma-separated reading (live accordion)", () => {
+    const phrase = "clickable, Internet plans, Manage your account preferences, button, collapsed";
+    expect(matchExpectation(phrase, { name: "Internet plans Manage your account preferences", role: "button" }).ok).toBe(true);
+    expect(matchExpectation("Help and Support, Get help and contact support, button", { name: "Help & Support Get help and contact support", role: "button" }).ok).toBe(true);
+  });
+
   it("in-word dots are 'dot' and underscores are pauses; decimals and sentence ends are untouched", () => {
     expect(matchExpectation("main landmark, IMG 1234 dot jpg, graphic", { name: "IMG_1234.jpg", role: "img" }).ok).toBe(true);
     expect(matchExpectation("link, bell dot ca", { name: "bell.ca", role: "link" }).ok).toBe(true);

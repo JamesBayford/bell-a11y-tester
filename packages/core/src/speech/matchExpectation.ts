@@ -72,13 +72,14 @@ const hasKind = (token: Token | undefined, kind: NvdaPiece["kind"]): boolean =>
 
 // A run made only of vocab words (e.g. "Required") is the name only if no free text is left elsewhere.
 // Spaces are ignored because NVDA's builtin dictionary splits words ("iPhone" -> "i Phone", "A11y" -> "A 11y").
+// Commas are ignored because NVDA splits a name made of several text nodes ("Plans, Manage your account").
 function findNameRun(tokens: Token[], want: string): [number, number] | undefined {
-  const wantKey = want.replace(/\s+/g, "");
+  const wantKey = want.replace(/[\s,]+/g, "");
   let vocabOnly: [number, number] | undefined;
   for (let i = 0; i < tokens.length; i++) {
     for (let j = i + 1; j <= tokens.length; j++) {
       const run = tokens.slice(i, j);
-      const key = run.map((t) => normalizeText(t.text)).join(",").replace(/\s+/g, "");
+      const key = run.map((t) => normalizeText(t.text)).join("").replace(/[\s,]+/g, "");
       if (key.length > wantKey.length) break;
       if (key !== wantKey) continue;
       if (run.some((t) => t.pieces === null)) return [i, j];
