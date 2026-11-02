@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dialogs bad fixture</title>
+  <style>
+    .modal { position: fixed; top: 20%; left: 30%; width: 40%; background: #fff; border: 1px solid #333; padding: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Deals</h1>
+    <!-- Open at load: one named (fine), one with no name. -->
+    <div id="newsletter" role="dialog" aria-label="Newsletter"><p>Get our newsletter every week.</p></div>
+    <div id="banner" role="dialog"><p>This site uses cookies.</p></div>
+
+    <!-- Modal with no name; focus stays on the trigger; no trap; no Escape; Close drops focus to the body. -->
+    <button type="button" id="open-join" aria-haspopup="dialog" aria-controls="join">Join our list</button>
+    <div id="join" class="modal" role="dialog" aria-modal="true" hidden>
+      <p>Weekly deals in your inbox.</p>
+      <label>Email <input type="email" id="join-email"></label>
+      <button type="button" id="join-close">Close</button>
+    </div>
+
+    <!-- Bootstrap-style trigger; non-modal; focus moves in; Escape closes but focus is not returned. -->
+    <button type="button" id="open-promo" data-bs-toggle="modal" data-bs-target="#promo">View promo</button>
+    <div id="promo" class="modal" role="dialog" aria-labelledby="promo-title" hidden>
+      <h2 id="promo-title">Promo</h2>
+      <label>Code <input type="text" id="promo-code"></label>
+      <button type="button" id="promo-close">Close</button>
+    </div>
+
+    <!-- Named modal; focus moves in and returns, Escape works, but Tab leaves the dialog. -->
+    <button type="button" id="open-help" aria-haspopup="dialog">Get help</button>
+    <div id="help" class="modal" role="dialog" aria-modal="true" aria-label="Help" hidden>
+      <label>Question <input type="text" id="help-question"></label>
+      <button type="button" id="help-close">Close</button>
+    </div>
+    <button type="button" id="other">Other offers</button>
+
+    <!-- Named modal; focus moves in, Tab is trapped, Close returns focus, but Escape does nothing. -->
+    <button type="button" id="open-terms" aria-haspopup="dialog">Read terms</button>
+    <div id="terms" class="modal" role="dialog" aria-modal="true" aria-label="Terms" hidden>
+      <label>Initials <input type="text" id="terms-initials"></label>
+      <button type="button" id="terms-close">Close</button>
+    </div>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const hide = (dialog) => {
+      dialog.hidden = true;
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    };
+
+    byId("open-join").addEventListener("click", () => {
+      byId("join").hidden = false;
+    });
+    byId("join-close").addEventListener("click", () => hide(byId("join")));
+
+    byId("open-promo").addEventListener("click", () => {
+      byId("promo").hidden = false;
+      byId("promo-code").focus();
+    });
+    byId("promo-close").addEventListener("click", () => hide(byId("promo")));
+
+    byId("open-help").addEventListener("click", () => {
+      byId("help").hidden = false;
+      byId("help-question").focus();
+    });
+    const closeHelp = () => {
+      byId("help").hidden = true;
+      byId("open-help").focus();
+    };
+    byId("help-close").addEventListener("click", closeHelp);
+
+    byId("open-terms").addEventListener("click", () => {
+      byId("terms").hidden = false;
+      byId("terms-initials").focus();
+    });
+    byId("terms-close").addEventListener("click", () => {
+      byId("terms").hidden = true;
+      byId("open-terms").focus();
+    });
+    byId("terms").addEventListener("keydown", (e) => {
+      if (e.key !== "Tab") return;
+      e.preventDefault();
+      const next = document.activeElement === byId("terms-initials") ? byId("terms-close") : byId("terms-initials");
+      next.focus();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (!byId("promo").hidden) hide(byId("promo"));
+      if (!byId("help").hidden) closeHelp();
+    });
+  </script>
+</body>
+</html>

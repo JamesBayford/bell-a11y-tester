@@ -51,3 +51,29 @@ describe("runWidgetsCheck with NVDA", { timeout: nvdaTestTimeout({ focusCalls: 2
     ]);
   });
 });
+
+// Bad page: 3 triggers plus the close control need waitForFocus; one restore per trigger plus the final reload.
+describe("runWidgetsCheck dialogs with NVDA", { timeout: nvdaTestTimeout({ focusCalls: 5, waitForFocusCalls: 4, workMs: 120_000 }) }, () => {
+  it("good page: no dialog issues", async () => {
+    const { result, detail } = await run("dialogs-good.html");
+    expect(result.status, detail).toBe("completed");
+    expect(bySelector(result), detail).toEqual([]);
+    expect(result.transcript.filter((s) => s.result === "fail"), detail).toEqual([]);
+    expect(result.transcript.some((s) => /probe stopped/.test(s.action)), detail).toBe(false);
+  });
+
+  it("bad page: the exact rule ids per element", async () => {
+    const { result, detail } = await run("dialogs-bad.html");
+    expect(result.status, detail).toBe("completed");
+    expect(result.transcript.some((s) => /probe stopped/.test(s.action)), detail).toBe(false);
+    expect(bySelector(result), detail).toEqual([
+      ["dialog-escape-not-closing", "#open-terms"],
+      ["dialog-focus-escapes", "#open-help"],
+      ["dialog-focus-not-moved", "#open-join"],
+      ["dialog-focus-not-returned", "#open-join"],
+      ["dialog-focus-not-returned", "#open-promo"],
+      ["dialog-no-name", "#banner"],
+      ["dialog-no-name", "#open-join"],
+    ]);
+  });
+});

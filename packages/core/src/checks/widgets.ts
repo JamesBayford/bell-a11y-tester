@@ -3,29 +3,29 @@ import { buildExpectations } from "../ax/buildExpectations.js";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
 import { focusControlViaNvda, removeFocusSentinel } from "../runner/focusControl.js";
-import { withInteractionGuard, type InteractionGuardState } from "../runner/interactionGuard.js";
+import { withInteractionGuard } from "../runner/interactionGuard.js";
 import { restorePage } from "../runner/restorePage.js";
 import type { Session } from "../runner/session.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js";
-import { redactText } from "../util/redactText.js";
 import { elementRef, makeIssue } from "./issue.js";
+import { checkOpenDialogs, DIALOG_TRIGGER_SOURCE, findDialogs, MAX_DIALOG_TRIGGERS, probeDialogs } from "./widgetsDialogs.js";
+import {
+  type Ctx,
+  firstLine,
+  type Found,
+  guardedProbe,
+  OPEN_PAGE,
+  safe,
+  SETTLE_MS,
+  SIDE_EFFECT_NAME,
+  sleep,
+  speech,
+} from "./widgetsShared.js";
 
 const MAX_DISCLOSURES = 10;
 const MAX_TABLISTS = 5;
-// Lets click handlers and transitions finish before the after snapshot.
-const SETTLE_MS = 300;
-const MAX_NAME = 120;
 const TAB_SELECTED_STATE = "selected=true";
-const SIDE_EFFECT_NAME = /\b(delete|remove|buy|purchase|pay|checkout|submit|send|sign out|log ?out|déconnexion|supprimer|acheter|payer)\b/i;
-const OPEN_PAGE = "Open the page in Chrome with NVDA running";
-
-interface Found {
-  selector: string;
-  html: string;
-  /** aria-label or text content; used when the element has no AX expectation. */
-  label: string;
-}
 
 interface Disclosure extends Found {
   /** aria: has aria-expanded; details: native <summary>; missing: enabled button with no aria-expanded whose aria-controls target starts hidden. */
@@ -50,21 +50,11 @@ interface DisclosureState {
   focused: boolean;
 }
 
-interface Ctx {
-  session: Session;
-  guard: InteractionGuardState;
-  /** URL to restore after a probe that left the control or tried to navigate. */
-  original: string;
-  push: (step: Omit<TranscriptStep, "index" | "checkId">) => number;
-  issues: Issue[];
-  ref: (f: Found) => ElementRef;
-  name: (f: Found) => string;
-}
-
 // Called with (scopeSelector or null); visible disclosure triggers and tab lists in scope, in document order.
 const FIND_FN = `function (scopeSel) {
   var uniqueSelector = (${uniqueSelectorSource});
   var snippet = (${snippetSource});
+  var isDialogTrigger = (${DIALOG_TRIGGER_SOURCE});
   var root = scopeSel === null ? document.documentElement : document.querySelector(scopeSel);
   if (root === null) return { disclosures: [], tablists: [] };
   function all(sel) {
@@ -95,6 +85,7 @@ const FIND_FN = `function (scopeSel) {
       : el.localName === "a" && el.hasAttribute("href") ? "link" : "";
     var effective = r || implicit;
     if (effective !== "button" && effective !== "link") return null;
+    if (isDialogTrigger(el)) return null;
     // Menu buttons and listbox triggers belong to the menu and combobox probes.
     if (/^(?:menu|listbox|true)$/i.test((el.getAttribute("aria-haspopup") || "").trim())) return null;
     if (el.hasAttribute("aria-expanded")) return "aria";
@@ -136,15 +127,7 @@ const FIND_FN = `function (scopeSel) {
   return { disclosures: disclosures, tablists: tablists };
 }`;
 
-const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : "");
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const speech = (phrases: string[]) => redactText(phrases.join(" | "));
 const says = (phrases: string[], state: string) => parseNvdaPhrase(phrases.join(", ")).states.includes(state);
-
-function safe(text: string): string {
-  const t = redactText(text.replace(/\s+/g, " ").trim());
-  return t.length > MAX_NAME ? `${t.slice(0, MAX_NAME - 1)}…` : t;
-}
 
 function disclosureState(page: Page, d: Disclosure): Promise<DisclosureState> {
   return page.evaluate(
@@ -186,25 +169,6 @@ const expandedOf = (s: DisclosureState) => (s.open !== null ? String(s.open) : (
 const stateChanged = (a: DisclosureState, b: DisclosureState) => expandedOf(a) !== expandedOf(b);
 const visibilityChanged = (a: DisclosureState, b: DisclosureState) => a.visible !== null && b.visible !== null && a.visible !== b.visible;
 const changed = (a: DisclosureState, b: DisclosureState) => stateChanged(a, b) || visibilityChanged(a, b);
-
-// probe returns true when it left focus off the control; then, or after a blocked navigation, the page is restored.
-async function guardedProbe(ctx: Ctx, element: ElementRef, blockedAction: string, probe: () => Promise<boolean>): Promise<void> {
-  const { guard, session } = ctx;
-  guard.navigationBlocked = false;
-  await guard.retarget();
-  const focusLeft = await probe();
-  const blocked = guard.navigationBlocked;
-  if (blocked) ctx.push({ action: blockedAction, spoken: "", element, result: "info" });
-  if (!focusLeft && !blocked) return;
-  // Later probes must not run under an open modal or a page left mid-navigation.
-  await removeFocusSentinel(session.page);
-  guard.allowNavigation = true;
-  try {
-    await restorePage(session, ctx.original, "testing widgets");
-  } finally {
-    guard.allowNavigation = false;
-  }
-}
 
 async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
   const { session, push, issues } = ctx;
@@ -436,39 +400,40 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
     disclosures: Disclosure[];
     tablists: TabList[];
   };
-  if (found.disclosures.length === 0 && found.tablists.length === 0) {
-    push({ action: "No disclosures or tabs found", spoken: "", result: "info" });
+  const dialogs = await findDialogs(page, scope ?? null);
+  const { disclosures, tablists } = found;
+  if (disclosures.length === 0 && tablists.length === 0 && dialogs.open.length === 0 && dialogs.triggers.length === 0) {
+    push({ action: "No disclosures, tabs or dialogs found", spoken: "", result: "info" });
     return [];
   }
   const bySelector = new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
   const issues: Issue[] = [];
-  const { disclosures, tablists } = found;
+  const ref = (f: Found): ElementRef => {
+    const e = bySelector.get(f.selector);
+    return e === undefined ? { selector: f.selector, html: f.html } : elementRef(e);
+  };
+  const name = (f: Found) => safe(bySelector.get(f.selector)?.name.trim() || f.label) || "unnamed";
+  checkOpenDialogs({ push, issues, ref }, dialogs.open);
+  if (disclosures.length === 0 && tablists.length === 0 && dialogs.triggers.length === 0) return issues;
   if (disclosures.length > MAX_DISCLOSURES) {
     push({ action: `Checked the first ${MAX_DISCLOSURES} of ${disclosures.length} disclosures`, spoken: "", result: "info" });
   }
   if (tablists.length > MAX_TABLISTS) {
     push({ action: `Checked the first ${MAX_TABLISTS} of ${tablists.length} tab lists`, spoken: "", result: "info" });
   }
+  if (dialogs.triggers.length > MAX_DIALOG_TRIGGERS) {
+    push({ action: `Checked the first ${MAX_DIALOG_TRIGGERS} of ${dialogs.triggers.length} dialog triggers`, spoken: "", result: "info" });
+  }
 
   const original = page.url();
   try {
     // One guard for probes and the final reload, so delayed requests from the last probe stay blocked.
     await withInteractionGuard(page, async (guard) => {
-      const ctx: Ctx = {
-        session,
-        guard,
-        original,
-        push,
-        issues,
-        ref: (f) => {
-          const e = bySelector.get(f.selector);
-          return e === undefined ? { selector: f.selector, html: f.html } : elementRef(e);
-        },
-        name: (f) => safe(bySelector.get(f.selector)?.name.trim() || f.label) || "unnamed",
-      };
+      const ctx: Ctx = { session, guard, original, push, issues, ref, name };
       try {
         for (const d of disclosures.slice(0, MAX_DISCLOSURES)) await probeDisclosure(ctx, d);
         for (const l of tablists.slice(0, MAX_TABLISTS)) await probeTablist(ctx, l);
+        await probeDialogs(ctx, dialogs.triggers.slice(0, MAX_DIALOG_TRIGGERS));
       } finally {
         await removeFocusSentinel(page);
         guard.allowNavigation = true;
@@ -483,7 +448,7 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
   return issues;
 }
 
-/** Presses Enter/Space on disclosures (max 10) and arrow keys in tab lists (max 5) through NVDA, then reloads the page. */
+/** Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5) and opens dialogs (max 5) through NVDA, then reloads the page. */
 export async function runWidgetsCheck(session: Session): Promise<CheckResult> {
   const transcript: TranscriptStep[] = [];
   try {

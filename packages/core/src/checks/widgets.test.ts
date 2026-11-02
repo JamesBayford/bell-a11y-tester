@@ -1,73 +1,12 @@
 import { fileURLToPath } from "node:url";
-import type { Page } from "playwright";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { withSession } from "../runner/session.js";
 import { startFixtureServer, type FixtureServer } from "../testing/fixtureServer.js";
+import { WidgetDriver } from "../testing/widgetDriver.js";
 import type { CheckResult } from "../types.js";
 import { runWidgetsCheck } from "./widgets.js";
 
 const FIXTURES = fileURLToPath(new URL("../../test-fixtures/", import.meta.url));
-
-interface DriverOptions {
-  /** Keys NVDA keeps for itself (browse mode): spoken, but never sent to the page. */
-  swallow?: ReadonlySet<string>;
-  /** Replaces the simulated speech for a key; undefined keeps it. */
-  speech?: (key: string, simulated: string) => string[] | undefined;
-  failOn?: string;
-}
-
-// Rough NVDA stand-in: name, role, expanded/collapsed and selected of the focused element after each key.
-function describeFocus(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const el = document.activeElement;
-    if (!(el instanceof HTMLElement) || el === document.body) return "";
-    const role = el.getAttribute("role") ?? (el.localName === "button" ? "button" : "");
-    const details = el.localName === "summary" && el.parentElement instanceof HTMLDetailsElement ? el.parentElement : null;
-    const expanded = details ? String(details.open) : el.getAttribute("aria-expanded");
-    const states = [expanded === "true" ? "expanded" : expanded === "false" ? "collapsed" : "", el.getAttribute("aria-selected") === "true" ? "selected" : ""];
-    const name = el.getAttribute("aria-label") ?? el.textContent?.trim() ?? "";
-    return [name, role, ...states].filter((s) => s !== "").join(", ");
-  });
-}
-
-class WidgetDriver implements ScreenReaderDriver {
-  readonly name = "NVDA" as const;
-  readonly version = "fake-1";
-  page: Page | undefined;
-  readonly presses: string[] = [];
-  focusCalls = 0;
-  waits = 0;
-  constructor(private readonly opts: DriverOptions = {}) {}
-  async start() {}
-  async stop() {}
-  async focusWebContent(page: Page) {
-    this.page = page;
-    this.focusCalls++;
-  }
-  async waitForFocus() {
-    this.waits++;
-  }
-  async exitFocusMode() {}
-  async press(key: string) {
-    this.presses.push(key);
-    if (this.opts.failOn === key) throw new Error("NVDA went away\n    at secret stack");
-    if (this.page === undefined) return [];
-    if (!this.opts.swallow?.has(key)) await this.page.keyboard.press(key);
-    const simulated = await describeFocus(this.page);
-    return this.opts.speech?.(key, simulated) ?? (simulated === "" ? [] : [simulated]);
-  }
-  async next() {
-    return [];
-  }
-  async previous() {
-    return [];
-  }
-  async spokenLog() {
-    return [];
-  }
-  async clearLog() {}
-}
 
 let server: FixtureServer;
 beforeAll(async () => {
@@ -225,10 +164,10 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
     expect(driver.presses).toEqual(["Tab", "ArrowRight"]);
   });
 
-  it("no disclosures or tabs: one info step, no key presses, no reload", async () => {
+  it("no disclosures, tabs or dialogs: one info step, no key presses, no reload", async () => {
     widgetsPage("plain.html", "<p>Nothing to open.</p><button type=\"button\">Save</button>");
     const { result, driver } = await run("plain.html");
-    expect(result.transcript).toEqual([{ index: 0, checkId: "widgets", action: "No disclosures or tabs found", spoken: "", result: "info" }]);
+    expect(result.transcript).toEqual([{ index: 0, checkId: "widgets", action: "No disclosures, tabs or dialogs found", spoken: "", result: "info" }]);
     expect(driver.presses).toEqual([]);
     expect(driver.focusCalls).toBe(1);
   });

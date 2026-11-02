@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dialogs good fixture</title>
+  <style>
+    .modal { position: fixed; top: 20%; left: 30%; width: 40%; background: #fff; border: 1px solid #333; padding: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Help centre</h1>
+    <!-- Native modal: showModal() traps focus, Escape closes and focus returns to the trigger. -->
+    <button type="button" id="open-contact" aria-haspopup="dialog">Contact us</button>
+    <dialog id="contact" aria-labelledby="contact-title">
+      <h2 id="contact-title">Contact us</h2>
+      <label>Email <input type="email" id="contact-email" autofocus></label>
+      <button type="button" id="contact-close">Close</button>
+    </dialog>
+
+    <!-- Custom modal: scripted focus move, trap, Escape and focus return. -->
+    <button type="button" id="open-offer" aria-haspopup="dialog" aria-controls="offer">See offer</button>
+    <div id="offer" class="modal" role="dialog" aria-modal="true" aria-labelledby="offer-title" hidden>
+      <h2 id="offer-title">Special offer</h2>
+      <label>Promo code <input type="text" id="offer-code"></label>
+      <button type="button" id="offer-close">Close</button>
+    </div>
+  </main>
+  <script>
+    const contact = document.getElementById("contact");
+    document.getElementById("open-contact").addEventListener("click", () => contact.showModal());
+    document.getElementById("contact-close").addEventListener("click", () => contact.close());
+
+    const offer = document.getElementById("offer");
+    const openOffer = document.getElementById("open-offer");
+    const items = () => [document.getElementById("offer-code"), document.getElementById("offer-close")];
+    let opener = null;
+    const closeOffer = () => {
+      offer.hidden = true;
+      (opener || openOffer).focus();
+    };
+    openOffer.addEventListener("click", () => {
+      opener = document.activeElement;
+      offer.hidden = false;
+      items()[0].focus();
+    });
+    document.getElementById("offer-close").addEventListener("click", closeOffer);
+    offer.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeOffer();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const [first, last] = [items()[0], items().at(-1)];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
+  </script>
+</body>
+</html>
