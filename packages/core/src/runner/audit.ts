@@ -108,7 +108,7 @@ function redactResult(result: CheckResult): CheckResult {
     ...result,
     ...(result.error !== undefined && { error: redactText(result.error) }),
     transcript: result.transcript.map((s) =>
-      redactName({ ...s, spoken: redactText(s.spoken), ...(typeof s.expected === "string" && { expected: redactText(s.expected) }) }),
+      redactName({ ...s, action: redactText(s.action), spoken: redactText(s.spoken), ...(typeof s.expected === "string" && { expected: redactText(s.expected) }) }),
     ),
     issues: result.issues.map((i) =>
       redactName({

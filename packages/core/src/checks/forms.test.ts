@@ -257,6 +257,18 @@ describe("runFormsCheck", () => {
     expect(result.transcript.some((s) => s.action.startsWith("Name sources"))).toBe(false);
   });
 
+  it("form-field-placeholder-label: a shadow DOM field whose selector hits a document field is left unknown, not misjudged", async () => {
+    const url = await page(
+      "placeholder-shadow.html",
+      '<input aria-label="Email" placeholder="you@example.com"><div id="host"></div>' +
+        "<script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input placeholder=\"Search plans\">';</script>",
+    );
+    const speech = [["Email, edit"], ["Search plans, edit"]];
+    const { result } = await run(url, scripted(speech));
+    expect(issuesFor(result, "form-field-placeholder-label")).toEqual([]);
+    expect(result.transcript.some((s) => s.action.startsWith("Name sources"))).toBe(true);
+  });
+
   it("skips the placeholder check with an info step when name sources are not available", async () => {
     const driver = new FakeDriver(scripted(BAD_SPEECH));
     const result = await withSession({ url: BAD, driver, headless: true }, async (s) => {

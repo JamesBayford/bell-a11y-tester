@@ -40,12 +40,14 @@ const describeField = (e: ElementExpectation) =>
 const hasText = (value: unknown) => typeof value === "string" && value.trim() !== "";
 
 // undefined when Chromium does not say which source produced the name.
-async function nameFromPlaceholder(cdp: CDPSession, rootId: number, selector: string): Promise<boolean | undefined> {
-  const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: rootId, selector });
+async function nameFromPlaceholder(cdp: CDPSession, rootId: number, field: ElementExpectation): Promise<boolean | undefined> {
+  const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: rootId, selector: field.selector });
   if (nodeId === 0) return undefined;
   const { node } = await cdp.send("DOM.describeNode", { nodeId });
   const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { backendNodeId: node.backendNodeId, fetchRelatives: false });
   const ax = nodes.find((n) => n.backendDOMNodeId === node.backendNodeId);
+  // Shadow DOM selectors are relative to their root and can hit a different document element; don't judge that one.
+  if (ax?.name?.value !== field.name) return undefined;
   // Chromium marks sources after the one it used as superseded.
   const used = ax?.name?.sources?.find((s) => !s.superseded && !s.invalid && hasText(s.value?.value));
   if (used === undefined) return undefined;
@@ -62,7 +64,7 @@ async function placeholderNames(page: Page, fields: readonly ElementExpectation[
     cdp = await page.context().newCDPSession(page);
     const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
     for (const e of named) {
-      out.set(e.selector, await nameFromPlaceholder(cdp, root.nodeId, e.selector).catch(() => undefined));
+      out.set(e.selector, await nameFromPlaceholder(cdp, root.nodeId, e).catch(() => undefined));
     }
   } catch {
     // Leave every field unknown.

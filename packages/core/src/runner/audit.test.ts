@@ -25,7 +25,7 @@ vi.mock("../checks/headings.js", async (importOriginal) => {
         checkId: "headings",
         status: "completed",
         transcript: [
-          { index: 0, checkId: "headings", action: "H (next heading)", spoken: `${leak}, heading`, expected: "https://example.test/b", element, result: "fail" },
+          { index: 0, checkId: "headings", action: `Press ${leak}`, spoken: `${leak}, heading`, expected: "https://example.test/b", element, result: "fail" },
         ],
         issues: [
           {
@@ -412,6 +412,7 @@ describe("runAudit", { timeout: 60_000 }, () => {
     expect(await readFile(reportPath, "utf8")).not.toContain("secret");
     const [result] = run.results;
     expect(result?.transcript[0]).toMatchObject({
+      action: "Press https://example.test/a",
       spoken: "https://example.test/a, heading",
       expected: "https://example.test/b",
       element: { name: "Go to https://example.test/a" },
