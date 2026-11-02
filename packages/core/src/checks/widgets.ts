@@ -1,0 +1,497 @@
+import type { Page } from "playwright";
+import { buildExpectations } from "../ax/buildExpectations.js";
+import { uniqueSelectorSource } from "../ax/selector.js";
+import { snippetSource } from "../ax/snippet.js";
+import { focusControlViaNvda, removeFocusSentinel } from "../runner/focusControl.js";
+import { withInteractionGuard, type InteractionGuardState } from "../runner/interactionGuard.js";
+import { restorePage } from "../runner/restorePage.js";
+import type { Session } from "../runner/session.js";
+import { parseNvdaPhrase } from "../speech/parseNvda.js";
+import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js";
+import { redactText } from "../util/redactText.js";
+import { elementRef, makeIssue } from "./issue.js";
+
+const MAX_DISCLOSURES = 10;
+const MAX_TABLISTS = 5;
+// Lets click handlers and transitions finish before the after snapshot.
+const SETTLE_MS = 300;
+const MAX_NAME = 120;
+const TAB_SELECTED_STATE = "selected=true";
+const SIDE_EFFECT_NAME = /\b(delete|remove|buy|purchase|pay|checkout|submit|send|sign out|log ?out|déconnexion|supprimer|acheter|payer)\b/i;
+const OPEN_PAGE = "Open the page in Chrome with NVDA running";
+
+interface Found {
+  selector: string;
+  html: string;
+  /** aria-label or text content; used when the element has no AX expectation. */
+  label: string;
+}
+
+interface Disclosure extends Found {
+  /** aria: has aria-expanded; details: native <summary>; missing: enabled button with no aria-expanded whose aria-controls target starts hidden. */
+  kind: "aria" | "details" | "missing";
+  /** Selector of the first element named by aria-controls. */
+  controls: string | null;
+}
+
+interface TabList extends Found {
+  vertical: boolean;
+  tabs: Found[];
+  /** Index of the tab to focus; -1 when there are no tabs. */
+  target: number;
+  /** How the target tab shows it is selected; class = only a CSS class while no tab has aria-selected="true". */
+  selectedBy: "aria" | "class" | null;
+}
+
+interface DisclosureState {
+  expanded: string | null;
+  open: boolean | null;
+  visible: boolean | null;
+  focused: boolean;
+}
+
+interface Ctx {
+  session: Session;
+  guard: InteractionGuardState;
+  /** URL to restore after a probe that left the control or tried to navigate. */
+  original: string;
+  push: (step: Omit<TranscriptStep, "index" | "checkId">) => number;
+  issues: Issue[];
+  ref: (f: Found) => ElementRef;
+  name: (f: Found) => string;
+}
+
+// Called with (scopeSelector or null); visible disclosure triggers and tab lists in scope, in document order.
+const FIND_FN = `function (scopeSel) {
+  var uniqueSelector = (${uniqueSelectorSource});
+  var snippet = (${snippetSource});
+  var root = scopeSel === null ? document.documentElement : document.querySelector(scopeSel);
+  if (root === null) return { disclosures: [], tablists: [] };
+  function all(sel) {
+    var list = Array.prototype.slice.call(root.querySelectorAll(sel));
+    if (root.matches(sel)) list.unshift(root);
+    return list;
+  }
+  function role(el) { return (el.getAttribute("role") || "").trim().split(/\\s+/)[0].toLowerCase(); }
+  function shown(el) { return el.checkVisibility({ visibilityProperty: true, opacityProperty: false }) && el.getBoundingClientRect().height > 0; }
+  function found(el) {
+    var label = (el.getAttribute("aria-label") || el.textContent || "").replace(/\\s+/g, " ").trim();
+    return { selector: uniqueSelector(el), html: snippet(el), label: label };
+  }
+  function controlTarget(el) {
+    var id = (el.getAttribute("aria-controls") || "").trim().split(/\\s+/)[0];
+    return id ? document.getElementById(id) : null;
+  }
+  function controlled(el) {
+    var t = controlTarget(el);
+    return t === null ? null : uniqueSelector(t);
+  }
+  function kind(el) {
+    var r = role(el);
+    var parent = el.parentElement;
+    if (el.localName === "summary" && r === "" && parent && parent.localName === "details" && parent.querySelector(":scope > summary") === el) return "details";
+    var implicit = el.localName === "button" || (el.localName === "input" && ["button", "submit", "reset"].indexOf(el.type) !== -1)
+      ? "button"
+      : el.localName === "a" && el.hasAttribute("href") ? "link" : "";
+    var effective = r || implicit;
+    if (effective !== "button" && effective !== "link") return null;
+    // Menu buttons and listbox triggers belong to the menu and combobox probes.
+    if (/^(?:menu|listbox|true)$/i.test((el.getAttribute("aria-haspopup") || "").trim())) return null;
+    if (el.hasAttribute("aria-expanded")) return "aria";
+    if (effective !== "button" || (el.getAttribute("aria-disabled") || "").toLowerCase() === "true") return null;
+    // Only a hidden target suggests a disclosure; aria-controls alone is common on other buttons.
+    var t = controlTarget(el);
+    return t !== null && !shown(t) ? "missing" : null;
+  }
+  var disclosures = [];
+  all("[aria-expanded], [aria-controls], summary").forEach(function (el) {
+    if (!el.checkVisibility() || el.matches(":disabled")) return;
+    var k = kind(el);
+    if (k === null) return;
+    var d = found(el);
+    d.kind = k;
+    d.controls = k === "details" ? null : controlled(el);
+    disclosures.push(d);
+  });
+  function selected(t) { return (t.getAttribute("aria-selected") || "").toLowerCase() === "true"; }
+  function styled(t) { return /(?:^|\\s)(?:active|selected|current|is-active|is-selected)(?:\\s|$)/.test(t.getAttribute("class") || ""); }
+  var tablists = all("[role]").filter(function (el) { return role(el) === "tablist" && el.checkVisibility(); }).map(function (list) {
+    var tabs = Array.prototype.slice.call(list.querySelectorAll("[role]")).filter(function (t) {
+      if (role(t) !== "tab" || !t.checkVisibility()) return false;
+      var p = t.parentElement;
+      while (p !== null && role(p) !== "tablist") p = p.parentElement;
+      return p === list;
+    });
+    var aria = tabs.filter(selected)[0];
+    var styledTabs = aria ? [] : tabs.filter(styled);
+    var css = styledTabs.length === 1 ? styledTabs[0] : undefined;
+    var target = aria || css || tabs.filter(function (t) { return t.getAttribute("tabindex") === "0"; })[0] || tabs[0];
+    var l = found(list);
+    l.vertical = (list.getAttribute("aria-orientation") || "").toLowerCase() === "vertical";
+    l.tabs = tabs.map(found);
+    l.target = target ? tabs.indexOf(target) : -1;
+    l.selectedBy = aria ? "aria" : css ? "class" : null;
+    return l;
+  });
+  return { disclosures: disclosures, tablists: tablists };
+}`;
+
+const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : "");
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const speech = (phrases: string[]) => redactText(phrases.join(" | "));
+const says = (phrases: string[], state: string) => parseNvdaPhrase(phrases.join(", ")).states.includes(state);
+
+function safe(text: string): string {
+  const t = redactText(text.replace(/\s+/g, " ").trim());
+  return t.length > MAX_NAME ? `${t.slice(0, MAX_NAME - 1)}…` : t;
+}
+
+function disclosureState(page: Page, d: Disclosure): Promise<DisclosureState> {
+  return page.evaluate(
+    ({ sel, regionSel }) => {
+      const el = document.querySelector(sel);
+      const region = regionSel === null ? null : document.querySelector(regionSel);
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      const details = el?.localName === "summary" ? el.parentElement : null;
+      return {
+        expanded: el?.getAttribute("aria-expanded") ?? null,
+        open: details instanceof HTMLDetailsElement ? details.open : null,
+        // Height too, so max-height:0 accordions count as hidden.
+        visible:
+          region === null
+            ? null
+            : region.checkVisibility({ visibilityProperty: true, opacityProperty: false }) && region.getBoundingClientRect().height > 0,
+        focused: el !== null && active === el,
+      };
+    },
+    { sel: d.selector, regionSel: d.controls },
+  );
+}
+
+// Index of the focused tab in selectors (-1 when focus is elsewhere) and each tab's aria-selected.
+function tabState(page: Page, selectors: string[]): Promise<{ index: number; selected: boolean[] }> {
+  return page.evaluate((sels) => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    const tabs = sels.map((s) => document.querySelector(s));
+    return {
+      index: active === null ? -1 : tabs.indexOf(active),
+      selected: tabs.map((t) => (t?.getAttribute("aria-selected") ?? "").toLowerCase() === "true"),
+    };
+  }, selectors);
+}
+
+const expandedOf = (s: DisclosureState) => (s.open !== null ? String(s.open) : (s.expanded?.trim().toLowerCase() ?? null));
+const stateChanged = (a: DisclosureState, b: DisclosureState) => expandedOf(a) !== expandedOf(b);
+const visibilityChanged = (a: DisclosureState, b: DisclosureState) => a.visible !== null && b.visible !== null && a.visible !== b.visible;
+const changed = (a: DisclosureState, b: DisclosureState) => stateChanged(a, b) || visibilityChanged(a, b);
+
+// probe returns true when it left focus off the control; then, or after a blocked navigation, the page is restored.
+async function guardedProbe(ctx: Ctx, element: ElementRef, blockedAction: string, probe: () => Promise<boolean>): Promise<void> {
+  const { guard, session } = ctx;
+  guard.navigationBlocked = false;
+  await guard.retarget();
+  const focusLeft = await probe();
+  const blocked = guard.navigationBlocked;
+  if (blocked) ctx.push({ action: blockedAction, spoken: "", element, result: "info" });
+  if (!focusLeft && !blocked) return;
+  // Later probes must not run under an open modal or a page left mid-navigation.
+  await removeFocusSentinel(session.page);
+  guard.allowNavigation = true;
+  try {
+    await restorePage(session, ctx.original, "testing widgets");
+  } finally {
+    guard.allowNavigation = false;
+  }
+}
+
+async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
+  const { session, push, issues } = ctx;
+  const { page, driver } = session;
+  const element = ctx.ref(d);
+  const name = ctx.name(d);
+  const info = (action: string, spoken = "") => push({ action, spoken, element, result: "info" });
+  if (SIDE_EFFECT_NAME.test(name)) {
+    info("Skipped: name suggests a side effect");
+    return;
+  }
+
+  await guardedProbe(ctx, element, `"${name}" tried to navigate (blocked)`, async () => {
+    const focus = await focusControlViaNvda(session, d.selector);
+    if (!focus.ok) {
+      info(`"${name}" could not be reached with Tab`);
+      return false;
+    }
+    const before = await disclosureState(page, d);
+    let key = "Enter";
+    let phrases = await driver.press(key);
+    await sleep(SETTLE_MS);
+    let after = await disclosureState(page, d);
+    if (!changed(before, after)) {
+      info(`Enter on "${name}"`, speech(phrases));
+      if (!after.focused) {
+        info("Focus moved away after Enter");
+        return true;
+      }
+      key = "Space";
+      phrases = await driver.press(key);
+      await sleep(SETTLE_MS);
+      after = await disclosureState(page, d);
+    }
+    if (!changed(before, after)) {
+      info(`Space on "${name}"`, speech(phrases));
+      // Not an issue here: keyboard operability is covered by tabOrder and other rules.
+      info("No change after Enter or Space");
+      return !after.focused;
+    }
+
+    const spoken = speech(phrases);
+    if (stateChanged(before, after) && !after.focused) {
+      // NVDA reads the newly focused element, not the control's state.
+      push({ action: `${key} on "${name}"`, spoken, element, result: "info" });
+      info("Focus moved into the content");
+      return true;
+    }
+    const now = expandedOf(after);
+    const want = now === "true" ? "expanded=true" : now === "false" ? "expanded=false" : null;
+    const word = want === "expanded=true" ? "expanded" : "collapsed";
+    const shown = after.visible === true;
+    let expected: string;
+    let finding: { message: string; expected: string; actual: string; heard: string } | undefined;
+    if (stateChanged(before, after)) {
+      expected = `"${word}" announced`;
+      if (want !== null && !says(phrases, want)) {
+        finding = {
+          message: `NVDA did not say "${word}" after ${key} on "${name}".`,
+          expected,
+          actual: spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
+          heard: `NVDA does not say "${word}"`,
+        };
+      }
+    } else if (d.kind === "missing") {
+      expected = "aria-expanded on the control";
+      finding = {
+        message: `"${name}" ${shown ? "shows" : "hides"} the content it controls but has no aria-expanded, so its state is not announced.`,
+        expected: "aria-expanded on the control, updated whenever the content opens or closes",
+        actual: "no aria-expanded",
+        heard: `The content ${shown ? "appears" : "disappears"}; NVDA does not say "expanded" or "collapsed"`,
+      };
+    } else {
+      expected = "aria-expanded updated";
+      finding = {
+        message: `After ${key} on "${name}", the content it controls was ${shown ? "shown" : "hidden"} but aria-expanded stayed "${now ?? ""}".`,
+        expected: `aria-expanded="${shown}"`,
+        actual: `aria-expanded="${now ?? ""}"`,
+        heard: `The content ${shown ? "appears" : "disappears"} but NVDA still says "${now === "true" ? "expanded" : "collapsed"}"`,
+      };
+    }
+    const index = push({ action: `${key} on "${name}"`, spoken, element, expected, result: finding === undefined ? "pass" : "fail" });
+    if (finding !== undefined) {
+      issues.push(
+        makeIssue("widget-expanded-not-announced", {
+          message: finding.message,
+          element,
+          expected: finding.expected,
+          actual: finding.actual,
+          stepsToReproduce: [OPEN_PAGE, `Tab to "${name}"`, `Press ${key}`, finding.heard],
+          transcriptRefs: [index],
+        }),
+      );
+    }
+    // Put the disclosure back; focus that moved elsewhere is left to the page reload.
+    if (after.focused) info(`${key} on "${name}" (restore)`, speech(await driver.press(key)));
+    return !after.focused;
+  });
+}
+
+async function probeTablist(ctx: Ctx, list: TabList): Promise<void> {
+  const { session, push, issues } = ctx;
+  const { page, driver } = session;
+  const listRef = ctx.ref(list);
+  const target = list.tabs[list.target];
+  if (target === undefined) {
+    push({ action: "Tab list has no visible tabs", spoken: "", element: listRef, result: "info" });
+    return;
+  }
+  const tabRef = ctx.ref(target);
+  const tabName = ctx.name(target);
+  const info = (action: string, element = tabRef) => push({ action, spoken: "", element, result: "info" });
+
+  await guardedProbe(ctx, listRef, "A navigation was blocked", async () => {
+    const focus = await focusControlViaNvda(session, target.selector);
+    if (!focus.ok) {
+      info(`Tab "${tabName}" could not be reached with Tab`);
+      return false;
+    }
+    const focusAction = `Tab to tab "${tabName}"`;
+    if (list.selectedBy === null) {
+      push({ action: focusAction, spoken: speech(focus.spoken), element: tabRef, result: "info" });
+    } else {
+      const ok = says(focus.spoken, TAB_SELECTED_STATE);
+      const spoken = speech(focus.spoken);
+      const index = push({ action: focusAction, spoken, element: tabRef, expected: '"selected" announced', result: ok ? "pass" : "fail" });
+      if (!ok) {
+        const byClass = list.selectedBy === "class";
+        issues.push(
+          makeIssue("tabs-selected-not-announced", {
+            message: byClass
+              ? `Tab "${tabName}" looks selected but has no aria-selected="true", so NVDA cannot say "selected".`
+              : `Tab "${tabName}" is selected but NVDA did not say "selected".`,
+            element: tabRef,
+            expected: byClass ? 'aria-selected="true" on the selected tab' : '"selected" announced',
+            actual: byClass ? "selection shown only by a CSS class" : spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
+            stepsToReproduce: [OPEN_PAGE, `Tab to the tab "${tabName}"`, 'NVDA does not say "selected"', `Inspect the element: ${target.selector}`],
+            transcriptRefs: [index],
+          }),
+        );
+      }
+    }
+    if (list.tabs.length < 2) {
+      info("Only one tab; arrow keys not tested");
+      return false;
+    }
+
+    const [next, prev] = list.vertical ? (["ArrowDown", "ArrowUp"] as const) : (["ArrowRight", "ArrowLeft"] as const);
+    // From the last tab go backwards, so tab lists that do not wrap still move.
+    const forward = list.target < list.tabs.length - 1;
+    const key = forward ? next : prev;
+    const back = forward ? prev : next;
+    const selectors = list.tabs.map((t) => t.selector);
+    const action = `${key} on tab "${tabName}"`;
+    const expected = "focus moves to another tab";
+    const phrases = await driver.press(key);
+    await sleep(SETTLE_MS);
+    const now = await tabState(page, selectors);
+
+    if (now.index === list.target) {
+      // Browse mode keeps arrows for NVDA; a key sent straight to the page tells that apart from a widget that ignores it.
+      await page.keyboard.press(key);
+      await sleep(SETTLE_MS);
+      const direct = await tabState(page, selectors);
+      if (direct.index >= 0 && direct.index !== list.target) {
+        push({ action, spoken: speech(phrases), element: tabRef, expected, result: "info" });
+        info("Arrow key did not reach the page through NVDA (browse mode)");
+        await page.keyboard.press(back);
+        return false;
+      }
+      const index = push({ action, spoken: speech(phrases), element: tabRef, expected, result: "fail" });
+      issues.push(
+        makeIssue("tabs-arrow-keys", {
+          message: `${key} did not move focus from tab "${tabName}" to another tab.`,
+          element: listRef,
+          expected: `${key} moves focus to the ${forward ? "next" : "previous"} tab`,
+          actual: "focus stays on the same tab",
+          stepsToReproduce: [OPEN_PAGE, `Tab to the tab "${tabName}"`, `Press ${key}`, "Focus stays on the same tab"],
+          transcriptRefs: [index],
+        }),
+      );
+      return false;
+    }
+    const moved = list.tabs[now.index];
+    if (moved === undefined) {
+      push({ action, spoken: speech(phrases), element: tabRef, expected, result: "info" });
+      info(`Focus left the tab list after ${key}`);
+      return true;
+    }
+
+    const movedRef = ctx.ref(moved);
+    const movedName = ctx.name(moved);
+    const autoSelected = now.selected[now.index] === true;
+    const ok = !autoSelected || says(phrases, TAB_SELECTED_STATE);
+    const spoken = speech(phrases);
+    const index = push({
+      action,
+      spoken,
+      element: movedRef,
+      expected: autoSelected ? `${expected} and "selected" announced` : expected,
+      result: ok ? "pass" : "fail",
+    });
+    if (!ok) {
+      issues.push(
+        makeIssue("tabs-selected-not-announced", {
+          message: `${key} selected tab "${movedName}" but NVDA did not say "selected".`,
+          element: movedRef,
+          expected: '"selected" announced',
+          actual: spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
+          stepsToReproduce: [OPEN_PAGE, `Tab to the tab "${tabName}"`, `Press ${key}`, 'NVDA does not say "selected"'],
+          transcriptRefs: [index],
+        }),
+      );
+    }
+    if (!autoSelected) info("Arrow key moved focus without selecting the tab (manual activation)", movedRef);
+    push({ action: `${back} (restore)`, spoken: speech(await driver.press(back)), element: movedRef, result: "info" });
+    return false;
+  });
+}
+
+async function check(session: Session, transcript: TranscriptStep[]): Promise<Issue[]> {
+  const { page, scope } = session;
+  const push = (step: Omit<TranscriptStep, "index" | "checkId">) => {
+    const index = transcript.length;
+    transcript.push({ index, checkId: "widgets", ...step });
+    return index;
+  };
+  const found = (await page.evaluate(`(${FIND_FN}).apply(null, ${JSON.stringify([scope ?? null])})`)) as {
+    disclosures: Disclosure[];
+    tablists: TabList[];
+  };
+  if (found.disclosures.length === 0 && found.tablists.length === 0) {
+    push({ action: "No disclosures or tabs found", spoken: "", result: "info" });
+    return [];
+  }
+  const bySelector = new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
+  const issues: Issue[] = [];
+  const { disclosures, tablists } = found;
+  if (disclosures.length > MAX_DISCLOSURES) {
+    push({ action: `Checked the first ${MAX_DISCLOSURES} of ${disclosures.length} disclosures`, spoken: "", result: "info" });
+  }
+  if (tablists.length > MAX_TABLISTS) {
+    push({ action: `Checked the first ${MAX_TABLISTS} of ${tablists.length} tab lists`, spoken: "", result: "info" });
+  }
+
+  const original = page.url();
+  try {
+    // One guard for probes and the final reload, so delayed requests from the last probe stay blocked.
+    await withInteractionGuard(page, async (guard) => {
+      const ctx: Ctx = {
+        session,
+        guard,
+        original,
+        push,
+        issues,
+        ref: (f) => {
+          const e = bySelector.get(f.selector);
+          return e === undefined ? { selector: f.selector, html: f.html } : elementRef(e);
+        },
+        name: (f) => safe(bySelector.get(f.selector)?.name.trim() || f.label) || "unnamed",
+      };
+      try {
+        for (const d of disclosures.slice(0, MAX_DISCLOSURES)) await probeDisclosure(ctx, d);
+        for (const l of tablists.slice(0, MAX_TABLISTS)) await probeTablist(ctx, l);
+      } finally {
+        await removeFocusSentinel(page);
+        guard.allowNavigation = true;
+        // Later checks (axe, tabOrder, links) need the original page.
+        await restorePage(session, original, "testing widgets");
+      }
+    });
+  } catch (error) {
+    const reason = firstLine(error);
+    push({ action: reason === "" ? "Widget probe stopped" : `Widget probe stopped: ${reason}`, spoken: "", result: "info" });
+  }
+  return issues;
+}
+
+/** Presses Enter/Space on disclosures (max 10) and arrow keys in tab lists (max 5) through NVDA, then reloads the page. */
+export async function runWidgetsCheck(session: Session): Promise<CheckResult> {
+  const transcript: TranscriptStep[] = [];
+  try {
+    const issues = await check(session, transcript);
+    return { checkId: "widgets", status: "completed", transcript, issues };
+  } catch (error) {
+    // First line only, so stacks or quoted page text never reach the report.
+    const message = firstLine(error);
+    return { checkId: "widgets", status: "errored", error: message || "Widgets check failed.", transcript, issues: [] };
+  }
+}

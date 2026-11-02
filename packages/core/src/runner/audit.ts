@@ -7,6 +7,7 @@ import { runLandmarksCheck } from "../checks/landmarks.js";
 import { runLinksCheck, validateLinksOptions, type LinksOptions } from "../checks/links.js";
 import { runQuickNavCheck } from "../checks/quickNav.js";
 import { runTabOrderCheck, validateTabOrderOptions, type TabOrderOptions } from "../checks/tabOrder.js";
+import { runWidgetsCheck } from "../checks/widgets.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { diffRuns, type RunDiff } from "../history/diff.js";
 import { loadPreviousRun, saveRun } from "../history/store.js";
@@ -52,22 +53,21 @@ export interface AuditResult {
 // Links runs last: it makes HTTP requests and could hit a sign-out URL.
 // NVDA checks re-sync via enterScope; a browse-mode SR check after tabOrder would also need exitFocusMode.
 // forms and quickNav are browse-mode walks (forms' opt-in submit probe reloads the page after each form), so they run with the other NVDA walks before tabOrder.
-const RUN_ORDER = ["headings", "landmarks", "forms", "quickNav", "axe", "tabOrder", "links"] as const;
+// widgets presses keys on disclosures and tabs, then reloads the page, so axe still sees the original page.
+const RUN_ORDER = ["headings", "landmarks", "forms", "quickNav", "widgets", "axe", "tabOrder", "links"] as const;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
-export type ImplementedCheck = (typeof RUN_ORDER)[number];
 const MAX_ERROR = 300;
 
-const RUNNERS: Record<ImplementedCheck, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
+const RUNNERS: Record<CheckId, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
   headings: (s) => runHeadingsCheck(s),
   landmarks: (s) => runLandmarksCheck(s),
   forms: (s, o) => runFormsCheck(s, { submitForms: o.submitForms === true }),
   quickNav: (s) => runQuickNavCheck(s),
+  widgets: (s) => runWidgetsCheck(s),
   tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
   axe: (s, o) => runAxeCheck(s, o.axe),
   links: (s, o) => runLinksCheck(s, o.links),
 };
-
-const isImplemented = (id: CheckId): id is ImplementedCheck => (RUN_ORDER as readonly string[]).includes(id);
 
 const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "").slice(0, MAX_ERROR) : "");
 
@@ -77,7 +77,7 @@ const errorCode = (error: unknown) => {
 };
 
 /** Checks options and creates outDir without starting a browser; runAudit calls it first. Returns the checks in run order. */
-export async function validateAuditOptions(opts: AuditOptions): Promise<ImplementedCheck[]> {
+export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[]> {
   let url: URL | undefined;
   try {
     url = new URL(opts.url);
@@ -96,7 +96,6 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<Implemen
   const seen = new Set<CheckId>();
   for (const id of requested) {
     if (!(CHECK_IDS as readonly unknown[]).includes(id)) throw new Error(`runAudit: unknown check "${String(id)}".`);
-    if (!isImplemented(id)) throw new Error(`Check ${id} is not available yet.`);
     if (seen.has(id)) throw new Error(`runAudit: check ${id} is listed more than once.`);
     seen.add(id);
   }

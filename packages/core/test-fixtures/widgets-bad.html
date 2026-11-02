@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Widgets bad fixture</title>
+  <style>
+    .tab { border: 1px solid #555; background: #fff; }
+    .tab.is-active { background: #036; color: #fff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Plans and support</h1>
+    <!-- Toggles the panel but aria-expanded always stays "false". -->
+    <button id="stale" type="button" aria-expanded="false" aria-controls="stale-panel">Delivery options</button>
+    <div id="stale-panel" hidden><p>Pick up in store or ship to your home.</p></div>
+
+    <!-- aria-controls but no aria-expanded. -->
+    <button id="no-expanded" type="button" aria-controls="filters">Filters</button>
+    <div id="filters" hidden><p>Price, brand and colour.</p></div>
+
+    <!-- Responds to clicks only, not Enter or Space. -->
+    <div id="click-only" role="button" tabindex="0" aria-expanded="false" aria-controls="click-panel">Store hours</div>
+    <div id="click-panel" hidden><p>Open 9 to 9 every day.</p></div>
+
+    <!-- Every tab is in the Tab order and arrow keys do nothing. -->
+    <div id="no-arrows" role="tablist" aria-label="Devices">
+      <button id="tab-phones" type="button" role="tab" aria-selected="true" aria-controls="panel-phones">Phones</button>
+      <button id="tab-tablets" type="button" role="tab" aria-selected="false" aria-controls="panel-tablets">Tablets</button>
+    </div>
+    <div id="panel-phones" role="tabpanel" aria-labelledby="tab-phones"><p>Phones on sale.</p></div>
+    <div id="panel-tablets" role="tabpanel" aria-labelledby="tab-tablets" hidden><p>Tablets on sale.</p></div>
+
+    <!-- Selection is shown only by the is-active class; every tab says aria-selected="false". -->
+    <div id="class-tabs" role="tablist" aria-label="Bundles">
+      <button id="tab-basic" class="tab" type="button" role="tab" aria-selected="false" tabindex="-1">Basic</button>
+      <button id="tab-plus" class="tab is-active" type="button" role="tab" aria-selected="false" tabindex="0">Plus</button>
+      <button id="tab-max" class="tab" type="button" role="tab" aria-selected="false" tabindex="-1">Max</button>
+    </div>
+  </main>
+  <script>
+    document.getElementById("stale").addEventListener("click", function () {
+      var panel = document.getElementById("stale-panel");
+      panel.hidden = !panel.hidden;
+    });
+    document.getElementById("no-expanded").addEventListener("click", function () {
+      var panel = document.getElementById("filters");
+      panel.hidden = !panel.hidden;
+    });
+    var clickOnly = document.getElementById("click-only");
+    clickOnly.addEventListener("click", function () {
+      var open = clickOnly.getAttribute("aria-expanded") === "true";
+      clickOnly.setAttribute("aria-expanded", String(!open));
+      document.getElementById("click-panel").hidden = open;
+    });
+
+    var deviceTabs = Array.prototype.slice.call(document.querySelectorAll('#no-arrows [role="tab"]'));
+    deviceTabs.forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        deviceTabs.forEach(function (t) {
+          t.setAttribute("aria-selected", String(t === tab));
+          document.getElementById(t.getAttribute("aria-controls")).hidden = t !== tab;
+        });
+      });
+    });
+
+    var bundleTabs = Array.prototype.slice.call(document.querySelectorAll('#class-tabs [role="tab"]'));
+    function activate(tab) {
+      bundleTabs.forEach(function (t) {
+        t.classList.toggle("is-active", t === tab);
+        t.tabIndex = t === tab ? 0 : -1;
+      });
+      tab.focus();
+    }
+    bundleTabs.forEach(function (tab, i) {
+      tab.addEventListener("click", function () { activate(tab); });
+      tab.addEventListener("keydown", function (event) {
+        var step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (step === 0) return;
+        event.preventDefault();
+        activate(bundleTabs[(i + step + bundleTabs.length) % bundleTabs.length]);
+      });
+    });
+  </script>
+</body>
+</html>

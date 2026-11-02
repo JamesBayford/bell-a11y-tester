@@ -272,6 +272,17 @@ describe("runFormsCheck submit probe", { timeout: 30_000 }, () => {
     expect(actions(result)).not.toContain("Form tried to submit (blocked)");
   });
 
+  it("redacts URLs in NVDA's speech in the transcript and issue text", async () => {
+    const { result } = await run("forms-submit-bad.html", {
+      scope: "#contact",
+      driver: new ProbeDriver([], () => ["Error, see https://example.com/help?token=secret"]),
+    });
+    expect(enterSteps(result)[0]?.spoken).toBe("Error, see https://example.com/help");
+    expect(result.issues.find((i) => i.ruleId === "form-error-not-announced")?.actual).toBe('NVDA said "Error, see https://example.com/help"');
+    const text = JSON.stringify(result.transcript.map((s) => s.spoken).concat(result.issues.map((i) => i.actual ?? "")));
+    expect(text).not.toContain("token");
+  });
+
   it("restores the original page after the probe and re-syncs the screen reader after each form", async () => {
     let original = "";
     const driver = new ProbeDriver();

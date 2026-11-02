@@ -38,7 +38,7 @@ vi.mock("../checks/landmarks.js", async (importOriginal) => {
   };
 });
 
-const RUN_ORDER: CheckId[] = ["headings", "landmarks", "forms", "quickNav", "axe", "tabOrder", "links"];
+const RUN_ORDER: CheckId[] = ["headings", "landmarks", "forms", "quickNav", "widgets", "axe", "tabOrder", "links"];
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 const GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const BODY =
@@ -107,12 +107,6 @@ afterEach(() => {
 });
 
 describe("runAudit validation", () => {
-  it("rejects a check that is not available yet before starting the browser or driver", async () => {
-    const driver = new FakeDriver();
-    await expect(audit({ checks: ["headings", "widgets"] }, driver)).rejects.toThrow("Check widgets is not available yet");
-    expect(driver.starts).toBe(0);
-  });
-
   it("rejects relative outDir and historyDir", async () => {
     const driver = new FakeDriver();
     await expect(audit({ outDir: "reports" }, driver)).rejects.toThrow(/outDir must be an absolute path/);

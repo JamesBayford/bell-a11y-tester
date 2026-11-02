@@ -1,11 +1,14 @@
-import type { Page, Request, Route } from "playwright";
+import type { Page } from "playwright";
 import { buildExpectations } from "../ax/buildExpectations.js";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
+import { focusControlViaNvda, removeFocusSentinel } from "../runner/focusControl.js";
+import { withInteractionGuard } from "../runner/interactionGuard.js";
+import { restorePage } from "../runner/restorePage.js";
 import type { Session } from "../runner/session.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { ElementRef, Issue, TranscriptStep } from "../types.js";
-import { uniqueMarker } from "../util/marker.js";
+import { redactText } from "../util/redactText.js";
 import { elementRef, makeIssue } from "./issue.js";
 
 type PushStep = (step: Omit<TranscriptStep, "index" | "checkId">) => number;
@@ -13,14 +16,10 @@ type PushStep = (step: Omit<TranscriptStep, "index" | "checkId">) => number;
 const MAX_FORMS = 3;
 // Lets asynchronous validation finish rendering before the after snapshot.
 const SETTLE_MS = 1_500;
-const NETWORK_IDLE_CAP_MS = 5_000;
 const MAX_ERROR_TEXT = 200;
 const MAX_SUGGESTIONS = 3;
 const MATCH_PREFIX = 20;
 const EXPECTED = "errors announced and focus moved to first error";
-// A custom element so sibling :nth-of-type selectors (the submit control's own) are unaffected.
-const SENTINEL_TAG = "bell-a11y-submit-sentinel";
-const SENTINEL_STYLE = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)";
 
 interface FoundForm {
   selector: string;
@@ -138,18 +137,6 @@ async function probe(session: Session, transcript: TranscriptStep[], push: PushS
     push({ action: `Submit probe limited to the first ${MAX_FORMS} of ${forms.length} forms`, spoken: "", result: "info" });
   }
   const original = page.url();
-  const restore = async () => {
-    // Reload so later forms and checks (axe, tabOrder, links) see the original page; NVDA re-syncs as in withSession.
-    try {
-      if (page.url() === original) await page.reload({ waitUntil: "load" });
-      else await page.goto(original, { waitUntil: "load" });
-    } catch {
-      // Playwright's message quotes the unredacted URL.
-      throw new Error("the page could not be reloaded after submitting a form");
-    }
-    await page.waitForLoadState("networkidle", { timeout: NETWORK_IDLE_CAP_MS }).catch(() => undefined);
-    await driver.focusWebContent(page);
-  };
 
   for (const form of forms.slice(0, MAX_FORMS)) {
     const formRef = ref(form.selector, form.html);
@@ -162,174 +149,128 @@ async function probe(session: Session, transcript: TranscriptStep[], push: PushS
     const name = submitRef.name?.trim() || "unnamed";
     const end = (action: string) => push({ action, spoken: "", element: formRef, result: "info" });
 
-    let navigationBlocked = false;
-    const guard = async (route: Route, request: Request) => {
-      let mainNavigation = false;
+    const outcome = await withInteractionGuard(page, async (guard) => {
       try {
-        // Any top-level navigation, including popups opened by target=_blank or window.open.
-        mainNavigation = request.isNavigationRequest() && request.frame().parentFrame() === null;
-      } catch {
-        // Service worker requests have no frame.
-      }
-      const method = request.method();
-      if (mainNavigation) navigationBlocked = true;
-      // "aborted" (net::ERR_ABORTED) leaves the current document in place instead of an error page.
-      if (mainNavigation || (method !== "GET" && method !== "HEAD")) await route.abort("aborted").catch(() => undefined);
-      else await route.continue().catch(() => undefined);
-    };
-
-    try {
-      // Context-wide so popups are guarded too; service workers are blocked in withSession.
-      await page.context().route("**/*", guard);
-      try {
-        const marker = uniqueMarker();
-        const placed = await page.evaluate(
-          ({ sel, tag, style, label }) => {
-            const control = document.querySelector(sel);
-            if (!(control instanceof HTMLElement)) return false;
-            // Popups' first request can't be routed (noopener), so keep submissions in this tab where the guard blocks them; the page is reloaded afterwards.
-            document.querySelectorAll("base[target]").forEach((b) => b.removeAttribute("target"));
-            document.querySelectorAll("form").forEach((f) => f.setAttribute("target", "_self"));
-            document.querySelectorAll("[formtarget]").forEach((b) => b.removeAttribute("formtarget"));
-            window.open = () => null;
-            const sentinel = document.createElement(tag);
-            sentinel.tabIndex = -1;
-            sentinel.setAttribute("role", "group");
-            sentinel.setAttribute("aria-label", label);
-            sentinel.setAttribute("style", style);
-            control.before(sentinel);
-            sentinel.focus();
-            return document.activeElement === sentinel;
-          },
-          { sel: submit.selector, tag: SENTINEL_TAG, style: SENTINEL_STYLE, label: marker },
-        );
-        if (!placed) {
-          end("Could not move focus to the submit button");
-          continue;
+        const focus = await focusControlViaNvda(session, submit.selector);
+        if (!focus.ok) {
+          end(focus.reason === "not-found" ? "Could not move focus to the submit button" : "Submit button could not be reached with Tab");
+          return undefined;
         }
-        const refocus = async () => {
-          const focused = await page.evaluate((tag) => {
-            const sentinel = document.querySelector(tag);
-            if (!(sentinel instanceof HTMLElement)) return false;
-            sentinel.blur();
-            sentinel.focus();
-            return document.activeElement === sentinel;
-          }, SENTINEL_TAG);
-          if (!focused) throw new Error("Submit probe: the focus sentinel could not be re-focused.");
-        };
-        // Same as enterScope: NVDA confirms the sentinel, then a real Tab gives it the submit control as its focus.
-        await driver.waitForFocus(marker, { page, refocus });
-        await driver.press("Tab");
         const before = await evaluate<Snapshot>(page, SNAPSHOT_FN, [form.selector, submit.selector]);
         if (!before.found || before.active !== submit.selector) {
           end("Submit button could not be reached with Tab");
-          continue;
+          return undefined;
         }
-
         const phrases = await driver.press("Enter");
         await sleep(SETTLE_MS);
         const after = await evaluate<Snapshot>(page, SNAPSHOT_FN, [form.selector, submit.selector]);
-
-        const seen = new Set(before.lines);
-        const fresh = [...new Set(after.lines.filter((l) => !seen.has(l)))];
-        const invalid = after.fields.filter((f) => f.invalid);
-        const moved = after.active !== submit.selector;
-        const errors = invalid.length > 0 || fresh.length > 0;
-        const spoken = phrases.join(" | ");
-        const index = push({ action: `Enter on submit (${name})`, spoken, element: submitRef, expected: EXPECTED, result: "info" });
-        if (navigationBlocked) end("Form tried to submit (blocked)");
-        else if (!errors) end("No errors shown after submit");
-        if (!errors) continue;
-
-        const steps = (...more: string[]) => [
-          "Open the page in Chrome with NVDA running",
-          "Leave the form's fields empty",
-          `Tab to the "${name}" button and press Enter`,
-          ...more,
-        ];
-        const fieldName = (f: FieldSnapshot) => ref(f.selector, f.html).name?.trim() || f.selector;
-        const found: Issue[] = [];
-        if (!moved) {
-          found.push(
-            makeIssue("form-error-focus-not-moved", {
-              message: `After Enter on "${name}", errors were shown but focus stayed on the button.`,
-              element: formRef,
-              expected: "focus moves to the first invalid field or an error summary",
-              actual: "focus stays on the submit button",
-              stepsToReproduce: steps("Focus stays on the button"),
-              transcriptRefs: [index],
-            }),
-          );
-        }
-        const heard = normalize(phrases.join(" "));
-        const announced = fresh.some((t) => heard.includes(normalize(t).slice(0, MATCH_PREFIX)));
-        if (!moved && fresh.length > 0 && !announced) {
-          const first = cap(fresh[0] ?? "");
-          found.push(
-            makeIssue("form-error-not-announced", {
-              message: `After Enter on "${name}", the error "${first}" appeared but NVDA did not announce it.`,
-              element: formRef,
-              expected: "the new error message is spoken",
-              actual: spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
-              stepsToReproduce: steps(`"${first}" appears but NVDA does not read it`),
-              transcriptRefs: [index],
-            }),
-          );
-        }
-        const flagged = new Set<string>();
-        const target = moved ? invalid.find((f) => f.selector === after.active) : undefined;
-        if (target !== undefined && !phrases.some((p) => parseNvdaPhrase(p).states.includes("invalid"))) {
-          flagged.add(target.selector);
-          found.push(
-            makeIssue("form-invalid-not-announced", {
-              message: `Focus moved to field "${fieldName(target)}" after submit, but NVDA did not say "invalid entry".`,
-              element: ref(target.selector, target.html),
-              expected: '"invalid entry" announced',
-              actual: "not announced",
-              stepsToReproduce: steps(`Focus moves to "${fieldName(target)}"; NVDA does not say "invalid entry"`),
-              transcriptRefs: [index],
-            }),
-          );
-        }
-        const freshSet = new Set(fresh);
-        for (const f of after.fields) {
-          const error = f.described.find((l) => freshSet.has(l));
-          if (f.ariaInvalid || flagged.has(f.selector) || error === undefined) continue;
-          flagged.add(f.selector);
-          found.push(
-            makeIssue("form-invalid-not-announced", {
-              message: `Field "${fieldName(f)}" shows the error "${cap(error)}" but is not marked invalid.`,
-              element: ref(f.selector, f.html),
-              expected: 'aria-invalid="true" while the error is shown',
-              actual: "not marked invalid",
-              stepsToReproduce: steps(`Inspect the element: ${f.selector} has no aria-invalid="true"`),
-              transcriptRefs: [index],
-            }),
-          );
-        }
-        if (fresh.length > 0) {
-          const texts = fresh.slice(0, MAX_SUGGESTIONS).map((t) => `"${cap(t)}"`);
-          found.push(
-            makeIssue("form-error-suggestion", {
-              message: `Confirm these error messages explain how to fix the input: ${texts.join("; ")}`,
-              element: formRef,
-              stepsToReproduce: steps("Read each error message"),
-              transcriptRefs: [index],
-            }),
-          );
-        }
-        issues.push(...found);
-        const step = transcript[index];
-        if (step) step.result = found.some((i) => i.ruleId !== "form-error-suggestion") ? "fail" : "pass";
+        const index = push({
+          action: `Enter on submit (${name})`,
+          spoken: redactText(phrases.join(" | ")),
+          element: submitRef,
+          expected: EXPECTED,
+          result: "info",
+        });
+        return { phrases, before, after, index, navigationBlocked: guard.navigationBlocked };
       } finally {
-        await page.context().unroute("**/*", guard);
+        await removeFocusSentinel(page);
+        // Later forms and checks (axe, tabOrder, links) need the original page; delayed POSTs stay blocked during the reload.
+        guard.allowNavigation = true;
+        await restorePage(session, original, "submitting a form");
       }
-    } finally {
-      await page
-        .evaluate((tag) => document.querySelectorAll(tag).forEach((el) => el.remove()), SENTINEL_TAG)
-        .catch(() => undefined);
-      await restore();
+    });
+    if (outcome === undefined) continue;
+    const { phrases, before, after, index, navigationBlocked } = outcome;
+    const seen = new Set(before.lines);
+    const fresh = [...new Set(after.lines.filter((l) => !seen.has(l)))];
+    const invalid = after.fields.filter((f) => f.invalid);
+    const moved = after.active !== submit.selector;
+    const errors = invalid.length > 0 || fresh.length > 0;
+    const spoken = redactText(phrases.join(" | "));
+    if (navigationBlocked) end("Form tried to submit (blocked)");
+    else if (!errors) end("No errors shown after submit");
+    if (!errors) continue;
+
+    const steps = (...more: string[]) => [
+      "Open the page in Chrome with NVDA running",
+      "Leave the form's fields empty",
+      `Tab to the "${name}" button and press Enter`,
+      ...more,
+    ];
+    const fieldName = (f: FieldSnapshot) => ref(f.selector, f.html).name?.trim() || f.selector;
+    const found: Issue[] = [];
+    if (!moved) {
+      found.push(
+        makeIssue("form-error-focus-not-moved", {
+          message: `After Enter on "${name}", errors were shown but focus stayed on the button.`,
+          element: formRef,
+          expected: "focus moves to the first invalid field or an error summary",
+          actual: "focus stays on the submit button",
+          stepsToReproduce: steps("Focus stays on the button"),
+          transcriptRefs: [index],
+        }),
+      );
     }
+    const heard = normalize(phrases.join(" "));
+    const announced = fresh.some((t) => heard.includes(normalize(t).slice(0, MATCH_PREFIX)));
+    if (!moved && fresh.length > 0 && !announced) {
+      const first = cap(fresh[0] ?? "");
+      found.push(
+        makeIssue("form-error-not-announced", {
+          message: `After Enter on "${name}", the error "${first}" appeared but NVDA did not announce it.`,
+          element: formRef,
+          expected: "the new error message is spoken",
+          actual: spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
+          stepsToReproduce: steps(`"${first}" appears but NVDA does not read it`),
+          transcriptRefs: [index],
+        }),
+      );
+    }
+    const flagged = new Set<string>();
+    const target = moved ? invalid.find((f) => f.selector === after.active) : undefined;
+    if (target !== undefined && !phrases.some((p) => parseNvdaPhrase(p).states.includes("invalid"))) {
+      flagged.add(target.selector);
+      found.push(
+        makeIssue("form-invalid-not-announced", {
+          message: `Focus moved to field "${fieldName(target)}" after submit, but NVDA did not say "invalid entry".`,
+          element: ref(target.selector, target.html),
+          expected: '"invalid entry" announced',
+          actual: "not announced",
+          stepsToReproduce: steps(`Focus moves to "${fieldName(target)}"; NVDA does not say "invalid entry"`),
+          transcriptRefs: [index],
+        }),
+      );
+    }
+    const freshSet = new Set(fresh);
+    for (const f of after.fields) {
+      const error = f.described.find((l) => freshSet.has(l));
+      if (f.ariaInvalid || flagged.has(f.selector) || error === undefined) continue;
+      flagged.add(f.selector);
+      found.push(
+        makeIssue("form-invalid-not-announced", {
+          message: `Field "${fieldName(f)}" shows the error "${cap(error)}" but is not marked invalid.`,
+          element: ref(f.selector, f.html),
+          expected: 'aria-invalid="true" while the error is shown',
+          actual: "not marked invalid",
+          stepsToReproduce: steps(`Inspect the element: ${f.selector} has no aria-invalid="true"`),
+          transcriptRefs: [index],
+        }),
+      );
+    }
+    if (fresh.length > 0) {
+      const texts = fresh.slice(0, MAX_SUGGESTIONS).map((t) => `"${cap(t)}"`);
+      found.push(
+        makeIssue("form-error-suggestion", {
+          message: `Confirm these error messages explain how to fix the input: ${texts.join("; ")}`,
+          element: formRef,
+          stepsToReproduce: steps("Read each error message"),
+          transcriptRefs: [index],
+        }),
+      );
+    }
+    issues.push(...found);
+    const step = transcript[index];
+    if (step) step.result = found.some((i) => i.ruleId !== "form-error-suggestion") ? "fail" : "pass";
   }
 }
 

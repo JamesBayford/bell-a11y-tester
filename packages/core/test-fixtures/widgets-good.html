@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Widgets good fixture</title></head>
+<body>
+  <main>
+    <h1>Plans and support</h1>
+    <button id="shipping" type="button" aria-expanded="false" aria-controls="shipping-panel">Shipping details</button>
+    <div id="shipping-panel" hidden><p>Orders ship within two business days.</p></div>
+
+    <details id="returns">
+      <summary>Return policy</summary>
+      <p>Returns are accepted within 30 days.</p>
+    </details>
+
+    <div id="plans" role="tablist" aria-label="Plans">
+      <button id="tab-mobile" type="button" role="tab" aria-selected="true" aria-controls="panel-mobile" tabindex="0">Mobile</button>
+      <button id="tab-internet" type="button" role="tab" aria-selected="false" aria-controls="panel-internet" tabindex="-1">Internet</button>
+      <button id="tab-tv" type="button" role="tab" aria-selected="false" aria-controls="panel-tv" tabindex="-1">TV</button>
+    </div>
+    <div id="panel-mobile" role="tabpanel" aria-labelledby="tab-mobile"><p>Mobile plans start at 45 dollars.</p></div>
+    <div id="panel-internet" role="tabpanel" aria-labelledby="tab-internet" hidden><p>Internet plans start at 60 dollars.</p></div>
+    <div id="panel-tv" role="tabpanel" aria-labelledby="tab-tv" hidden><p>TV plans start at 30 dollars.</p></div>
+  </main>
+  <script>
+    var shipping = document.getElementById("shipping");
+    shipping.addEventListener("click", function () {
+      var open = shipping.getAttribute("aria-expanded") === "true";
+      shipping.setAttribute("aria-expanded", String(!open));
+      document.getElementById("shipping-panel").hidden = open;
+    });
+
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('#plans [role="tab"]'));
+    function select(tab) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+      });
+      tab.focus();
+    }
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener("click", function () { select(tab); });
+      tab.addEventListener("keydown", function (event) {
+        var step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (step === 0) return;
+        event.preventDefault();
+        select(tabs[(i + step + tabs.length) % tabs.length]);
+      });
+    });
+  </script>
+</body>
+</html>

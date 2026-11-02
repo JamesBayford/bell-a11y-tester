@@ -1,0 +1,53 @@
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withSession } from "../runner/session.js";
+import { startFixtureServer, type FixtureServer } from "../testing/fixtureServer.js";
+import { nvdaTestTimeout, useNvdaHarness } from "../testing/nvdaTestHarness.js";
+import type { CheckResult } from "../types.js";
+import { runWidgetsCheck } from "./widgets.js";
+
+const FIXTURES = fileURLToPath(new URL("../../test-fixtures/", import.meta.url));
+const nvdaHarness = useNvdaHarness();
+
+// The request guard needs http: pages.
+let server: FixtureServer;
+beforeAll(async () => {
+  server = await startFixtureServer(FIXTURES);
+});
+afterAll(async () => {
+  await server.close();
+});
+
+async function run(name: string, scope?: string): Promise<{ result: CheckResult; detail: string }> {
+  const result = await withSession(
+    { url: server.url(name), driver: nvdaHarness.driver(), ...(scope !== undefined && { scope }) },
+    (s) => runWidgetsCheck(s),
+  );
+  const detail = JSON.stringify({ error: result.error, spoken: result.transcript.map((s) => `${s.result}: ${s.action}: ${s.spoken}`) });
+  return { result, detail };
+}
+
+const bySelector = (result: CheckResult) =>
+  result.issues.map((i) => [i.ruleId, i.element?.selector]).sort((a, b) => String(a).localeCompare(String(b)));
+
+// One waitForFocus per disclosure and tab list (bad page: 3 + 2), plus the final reload's focusWebContent.
+describe("runWidgetsCheck with NVDA", { timeout: nvdaTestTimeout({ focusCalls: 2, waitForFocusCalls: 5, workMs: 90_000 }) }, () => {
+  it("good page: no issues", async () => {
+    const { result, detail } = await run("widgets-good.html");
+    expect(result.status, detail).toBe("completed");
+    expect(bySelector(result), detail).toEqual([]);
+    expect(result.transcript.filter((s) => s.result === "fail"), detail).toEqual([]);
+    expect(result.transcript.some((s) => s.action.startsWith("Widget probe stopped")), detail).toBe(false);
+  });
+
+  it("bad page: the exact rule ids per element", async () => {
+    const { result, detail } = await run("widgets-bad.html");
+    expect(result.status, detail).toBe("completed");
+    expect(bySelector(result), detail).toEqual([
+      ["tabs-arrow-keys", "#no-arrows"],
+      ["tabs-selected-not-announced", "#tab-plus"],
+      ["widget-expanded-not-announced", "#no-expanded"],
+      ["widget-expanded-not-announced", "#stale"],
+    ]);
+  });
+});

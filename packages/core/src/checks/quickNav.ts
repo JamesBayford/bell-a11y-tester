@@ -5,7 +5,7 @@ import type { Session } from "../runner/session.js";
 import { matchExpectation, type SpeechExpectation } from "../speech/matchExpectation.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { CheckResult, Issue, TranscriptStep } from "../types.js";
-import { redactUrl } from "../util/redactUrl.js";
+import { redactText } from "../util/redactText.js";
 import { elementRef, makeIssue } from "./issue.js";
 
 interface KindSpec {
@@ -45,7 +45,6 @@ const FILE_EXT = /\.(?:png|jpe?g|gif|svg|webp|bmp|avif|tiff?)$/i;
 const CAMERA_NAME = /^(?:img|image|dsc|dscn|pxl|photo|screenshot)[-_]?\d[\d_-]*$/i;
 const REDUNDANT =
   /^(?:(?:image|picture|photo|graphic|icon) of|(?:image|photo|illustration) de)(?!\p{L})|^(?:image|photo|picture|graphic|icon)$/u;
-const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
 
 // Called with (linkSelectors, imageSelectors). Link targets are absolute without the fragment, tracking params or
 // a trailing slash; image basenames come from img src or an svg's <image> href (data: URLs have none). Never
@@ -112,8 +111,6 @@ interface Walk {
 const hasName = (e: ElementExpectation) => e.name.trim() !== "";
 const collapse = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 const action = (spec: KindSpec) => `${spec.key} (next ${spec.kind})`;
-
-const redactText = (text: string) => text.replace(URL_IN_TEXT, (u) => redactUrl(u));
 
 function safe(text: string): string {
   const t = redactText(text.replace(/\s+/g, " ").trim());
