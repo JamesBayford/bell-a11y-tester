@@ -42,6 +42,9 @@ const SYMBOL_RE = new RegExp(`[${Object.keys(NVDA_SYMBOLS).join("")}]`, "g");
 function normalizeText(s: string): string {
   return s
     .replace(SYMBOL_RE, (sym) => ` ${NVDA_SYMBOLS[sym] ?? sym} `)
+    // NVDA says an in-word "." as "dot" ("IMG_1234.jpg" -> "IMG 1234 dot jpg") and "_" as a pause.
+    .replace(/(?<=\S)\.(?=[a-z])/gi, " dot ")
+    .replace(/_/g, " ")
     .toLowerCase()
     .replace(/\s+/g, " ")
     .trim()

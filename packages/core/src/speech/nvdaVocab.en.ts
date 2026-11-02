@@ -236,7 +236,14 @@ export const NVDA_MESSAGES = {
   tableSize: /^with \d+ (?:rows?|columns?)(?: and \d+ columns?)?$/,
   // chromium.supportedAriaDetailsRoles / gecko_ia2._normalizeDetailsRole.
   hasDetails: /^has (?:details|comment|foot note)$/,
+  // Spoken before an image with no name ("..., open the context menu., Unlabeled graphic"), split at its comma.
+  imageDescriptionHint: /^(?:to get missing image descriptions|open the context menu\.?)$/,
 } as const;
+
+/** Role labels NVDA prefixes for unnamed objects, mapped to the plain label. */
+export const NVDA_UNLABELED_ROLES: Readonly<Record<string, string>> = {
+  "unlabeled graphic": "graphic",
+};
 
 /** Common symbols NVDA speaks at the default "some" level; locale/en/symbols.dic (NVDA 2026.2). */
 export const NVDA_SYMBOLS: Readonly<Record<string, string>> = {

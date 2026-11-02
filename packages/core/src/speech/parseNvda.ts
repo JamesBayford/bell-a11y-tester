@@ -1,4 +1,4 @@
-import { NVDA_LANDMARKS, NVDA_MESSAGES, NVDA_ROLES, NVDA_STATES } from "./nvdaVocab.en.js";
+import { NVDA_LANDMARKS, NVDA_MESSAGES, NVDA_ROLES, NVDA_STATES, NVDA_UNLABELED_ROLES } from "./nvdaVocab.en.js";
 
 export interface ParsedAnnouncement {
   raw: string;
@@ -26,6 +26,8 @@ function classifySegment(segment: string): NvdaPiece[] {
     const headingLevel = /^heading ([1-6])$/.exec(segment);
     pieces.push(headingLevel ? { kind: "role", value: "heading", level: Number(headingLevel[1]) } : { kind: "role", value: segment });
   }
+  const unlabeled = NVDA_UNLABELED_ROLES[segment];
+  if (unlabeled !== undefined) pieces.push({ kind: "role", value: unlabeled });
   const landmark = NVDA_LANDMARKS[segment];
   if (landmark !== undefined) pieces.push({ kind: "landmark", value: landmark });
   const state = NVDA_STATES[segment];
@@ -41,7 +43,8 @@ function classifySegment(segment: string): NvdaPiece[] {
     NVDA_MESSAGES.outOf.test(segment) ||
     NVDA_MESSAGES.itemCount.test(segment) ||
     NVDA_MESSAGES.tableSize.test(segment) ||
-    NVDA_MESSAGES.hasDetails.test(segment);
+    NVDA_MESSAGES.hasDetails.test(segment) ||
+    NVDA_MESSAGES.imageDescriptionHint.test(segment);
   return isMessage ? [{ kind: "message", value: segment }] : [];
 }
 
@@ -51,7 +54,8 @@ export function splitNvdaPhrase(phrase: string): string[] {
   return raw
     .split(",")
     .map((t) => t.replace(/\s+/g, " ").trim())
-    .filter((t) => t.length > 0);
+    // U+FFFC stands in for an embedded object (e.g. an unnamed svg in a link) and is not a name.
+    .filter((t) => t.replace(/\uFFFC/g, "").trim().length > 0);
 }
 
 /** Classifies one token by vocabulary only; null means it is free text (name/value/description). */

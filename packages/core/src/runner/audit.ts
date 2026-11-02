@@ -5,6 +5,7 @@ import { runFormsCheck } from "../checks/forms.js";
 import { runHeadingsCheck } from "../checks/headings.js";
 import { runLandmarksCheck } from "../checks/landmarks.js";
 import { runLinksCheck, validateLinksOptions, type LinksOptions } from "../checks/links.js";
+import { runQuickNavCheck } from "../checks/quickNav.js";
 import { runTabOrderCheck, validateTabOrderOptions, type TabOrderOptions } from "../checks/tabOrder.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { diffRuns, type RunDiff } from "../history/diff.js";
@@ -50,8 +51,8 @@ export interface AuditResult {
 // tabOrder can change the page (Escape closes modals, focus opens menus), so non-mutating axe runs before it.
 // Links runs last: it makes HTTP requests and could hit a sign-out URL.
 // NVDA checks re-sync via enterScope; a browse-mode SR check after tabOrder would also need exitFocusMode.
-// forms is a browse-mode walk (its opt-in submit probe reloads the page after each form), so it runs with the other NVDA walks before tabOrder.
-const RUN_ORDER = ["headings", "landmarks", "forms", "axe", "tabOrder", "links"] as const;
+// forms and quickNav are browse-mode walks (forms' opt-in submit probe reloads the page after each form), so they run with the other NVDA walks before tabOrder.
+const RUN_ORDER = ["headings", "landmarks", "forms", "quickNav", "axe", "tabOrder", "links"] as const;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 export type ImplementedCheck = (typeof RUN_ORDER)[number];
 const MAX_ERROR = 300;
@@ -60,6 +61,7 @@ const RUNNERS: Record<ImplementedCheck, (s: Session, o: AuditOptions) => Promise
   headings: (s) => runHeadingsCheck(s),
   landmarks: (s) => runLandmarksCheck(s),
   forms: (s, o) => runFormsCheck(s, { submitForms: o.submitForms === true }),
+  quickNav: (s) => runQuickNavCheck(s),
   tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
   axe: (s, o) => runAxeCheck(s, o.axe),
   links: (s, o) => runLinksCheck(s, o.links),

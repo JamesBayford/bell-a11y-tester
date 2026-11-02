@@ -8,6 +8,7 @@ export * from "./checks/headings.js";
 export * from "./checks/issue.js";
 export * from "./checks/landmarks.js";
 export * from "./checks/links.js";
+export * from "./checks/quickNav.js";
 export * from "./checks/tabOrder.js";
 export * from "./drivers/NvdaDriver.js";
 export * from "./drivers/ScreenReaderDriver.js";

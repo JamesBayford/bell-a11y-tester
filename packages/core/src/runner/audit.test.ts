@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
+import { buildReportModel } from "../report/model.js";
 import { RUN_SCHEMA_VERSION, type CheckId } from "../types.js";
 import { VERSION } from "../version.js";
 import { runAudit, validateAuditOptions, type AuditOptions } from "./audit.js";
@@ -37,7 +38,7 @@ vi.mock("../checks/landmarks.js", async (importOriginal) => {
   };
 });
 
-const RUN_ORDER: CheckId[] = ["headings", "landmarks", "forms", "axe", "tabOrder", "links"];
+const RUN_ORDER: CheckId[] = ["headings", "landmarks", "forms", "quickNav", "axe", "tabOrder", "links"];
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 const GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const BODY =
@@ -108,7 +109,7 @@ afterEach(() => {
 describe("runAudit validation", () => {
   it("rejects a check that is not available yet before starting the browser or driver", async () => {
     const driver = new FakeDriver();
-    await expect(audit({ checks: ["headings", "quickNav"] }, driver)).rejects.toThrow("Check quickNav is not available yet");
+    await expect(audit({ checks: ["headings", "widgets"] }, driver)).rejects.toThrow("Check widgets is not available yet");
     expect(driver.starts).toBe(0);
   });
 
@@ -173,7 +174,7 @@ describe("runAudit", { timeout: 60_000 }, () => {
       tester: "QA",
     });
     expect(run.results.map((r) => r.checkId)).toEqual(RUN_ORDER);
-    expect(run.results.map((r) => r.status)).toEqual(["completed", "completed", "completed", "completed", "completed", "completed"]);
+    expect(run.results.map((r) => r.status)).toEqual(RUN_ORDER.map(() => "completed"));
     expect(run.schemaVersion).toBe(RUN_SCHEMA_VERSION);
     expect(run.meta).toMatchObject({ checks: RUN_ORDER, toolVersion: VERSION, tester: "QA", screenReader: { name: "NVDA", version: "fake-1" } });
     expect(Date.parse(run.meta.finishedAt)).toBeGreaterThanOrEqual(Date.parse(run.meta.startedAt));
@@ -234,6 +235,14 @@ describe("runAudit", { timeout: 60_000 }, () => {
     expect(historyPath).toBeUndefined();
     expect(notes.some((n) => n.includes("history directory"))).toBe(true);
     expect(await readFile(reportPath, "utf8")).toContain("could not be saved to the history directory");
+  });
+
+  it("merges quickNav image-no-alt with axe/image-alt on the same image in the report model", async () => {
+    const { run } = await audit({ checks: ["quickNav", "axe"], screenshots: false });
+    const ruleIds = run.results.flatMap((r) => r.issues.filter((i) => i.element?.selector === "#hero").map((i) => i.ruleId));
+    expect(ruleIds).toEqual(expect.arrayContaining(["image-no-alt", "axe/image-alt"]));
+    const hero = buildReportModel(run).issues.filter((r) => r.issue.element?.selector === "#hero");
+    expect(hero.map((r) => [r.issue.ruleId, r.alsoReportedBy.map((a) => a.ruleId)])).toEqual([["image-no-alt", ["axe/image-alt"]]]);
   });
 
   it("reports progress around each check in run order", async () => {

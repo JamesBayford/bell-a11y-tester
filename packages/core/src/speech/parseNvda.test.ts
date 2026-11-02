@@ -25,6 +25,16 @@ describe("parseNvdaPhrase: real phrases captured from NVDA", () => {
   it("navigation message", () => {
     expect(parseNvdaPhrase("no next heading")).toMatchObject({ roles: [], texts: [], messages: ["no next heading"] });
   });
+
+  it("G on an image with no name: description hint and 'Unlabeled graphic'", () => {
+    const p = parseNvdaPhrase("main landmark, To get missing image descriptions, open the context menu., Unlabeled graphic");
+    expect(p).toMatchObject({ roles: ["graphic"], landmarks: ["main"], texts: [] });
+    expect(p.messages).toHaveLength(2);
+  });
+
+  it("K on a link whose only content is an unnamed svg: U+FFFC is not a name", () => {
+    expect(parseNvdaPhrase("main landmark, \uFFFC, link")).toMatchObject({ roles: ["link"], texts: [] });
+  });
 });
 
 describe("parseNvdaPhrase: vocabulary", () => {

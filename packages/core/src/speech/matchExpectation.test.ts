@@ -207,6 +207,19 @@ describe("matchExpectation: symbols NVDA speaks as words", () => {
     expect(matchExpectation("Crave trademark, Fibe registered, copyright 2026", { name: "Crave™, Fibe®, © 2026" }).ok).toBe(true);
     expect(matchExpectation("Internet or TV, heading", { name: "Internet & TV", role: "heading" }).ok).toBe(false);
   });
+
+  it("in-word dots are 'dot' and underscores are pauses; decimals and sentence ends are untouched", () => {
+    expect(matchExpectation("main landmark, IMG 1234 dot jpg, graphic", { name: "IMG_1234.jpg", role: "img" }).ok).toBe(true);
+    expect(matchExpectation("link, bell dot ca", { name: "bell.ca", role: "link" }).ok).toBe(true);
+    expect(matchExpectation("Version 2.5, heading", { name: "Version 2.5", role: "heading" }).ok).toBe(true);
+    expect(matchExpectation("Read more, link", { name: "Read more.", role: "link" }).ok).toBe(true);
+  });
+
+  it("an unnamed image matches by role through NVDA's 'Unlabeled graphic' wording", () => {
+    expect(
+      matchExpectation("To get missing image descriptions, open the context menu., Unlabeled graphic", { role: "img" }).ok,
+    ).toBe(true);
+  });
 });
 
 describe("matchExpectation: senior review probe table", () => {
