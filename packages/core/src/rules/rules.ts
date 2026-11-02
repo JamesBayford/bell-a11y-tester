@@ -464,6 +464,42 @@ export const RULES: readonly RuleDef[] = [
     wcag: ["4.1.2"],
     fix: "Update aria-activedescendant (or move focus) to the highlighted option so it is announced.",
   },
+  {
+    id: "toggle-state-not-changed",
+    checkId: "widgets",
+    title: "Space does not change the toggle's state",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["2.1.1", "4.1.2"],
+    fix: "Use a native checkbox, or toggle the state on Space and update aria-checked (checkbox, switch) or aria-pressed (toggle button) to match.",
+  },
+  {
+    id: "toggle-state-not-announced",
+    checkId: "widgets",
+    title: "New checked or pressed state is not announced",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["4.1.2"],
+    fix: "Use a native checkbox or radio, or keep aria-checked (checkbox, switch, radio) or aria-pressed (toggle button) in sync with the visible state.",
+  },
+  {
+    id: "radio-arrow-keys",
+    checkId: "widgets",
+    title: "Arrow keys do not move between radio buttons",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["2.1.1"],
+    fix: "Use native radio buttons, or on Up/Down Arrow move focus to the previous/next radio and set aria-checked on it per the ARIA radio group pattern.",
+  },
+  {
+    id: "radio-arrow-keys-missing",
+    checkId: "widgets",
+    title: "Radio group does not support arrow keys",
+    outcome: "advisory",
+    severity: "moderate",
+    wcag: [],
+    fix: "Move focus and selection with Up/Down/Left/Right arrows, as native radio groups do.",
+  },
 ];
 
 const BY_ID: ReadonlyMap<string, RuleDef> = new Map(RULES.map((r) => [r.id, r]));

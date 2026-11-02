@@ -4,10 +4,10 @@ import { isWcag21AA } from "../standards/wcag21.js";
 import { RULES, getRule } from "./rules.js";
 
 describe("RULES registry", () => {
-  it("has 50 rules: 18 fail, 22 advisory, 10 needs-review", () => {
-    expect(RULES).toHaveLength(50);
-    expect(RULES.filter((r) => r.outcome === "fail")).toHaveLength(18);
-    expect(RULES.filter((r) => r.outcome === "advisory")).toHaveLength(22);
+  it("has 54 rules: 21 fail, 23 advisory, 10 needs-review", () => {
+    expect(RULES).toHaveLength(54);
+    expect(RULES.filter((r) => r.outcome === "fail")).toHaveLength(21);
+    expect(RULES.filter((r) => r.outcome === "advisory")).toHaveLength(23);
     expect(RULES.filter((r) => r.outcome === "needs-review")).toHaveLength(10);
   });
 
@@ -39,6 +39,11 @@ describe("RULES registry", () => {
 describe("getRule", () => {
   it("returns a known rule", () => {
     expect(getRule("keyboard-trap").wcag).toEqual(["2.1.2"]);
+  });
+
+  it("splits radio arrow keys into a 2.1.1 fail and an advisory", () => {
+    expect(getRule("radio-arrow-keys")).toMatchObject({ outcome: "fail", wcag: ["2.1.1"] });
+    expect(getRule("radio-arrow-keys-missing")).toMatchObject({ outcome: "advisory", wcag: [], title: "Radio group does not support arrow keys" });
   });
 
   it("throws listing the unknown id", () => {

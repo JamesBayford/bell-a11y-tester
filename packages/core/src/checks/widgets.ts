@@ -6,7 +6,6 @@ import { focusControlViaNvda, removeFocusSentinel } from "../runner/focusControl
 import { withInteractionGuard } from "../runner/interactionGuard.js";
 import { restorePage } from "../runner/restorePage.js";
 import type { Session } from "../runner/session.js";
-import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js";
 import { elementRef, makeIssue } from "./issue.js";
 import {
@@ -20,9 +19,11 @@ import {
 import {
   findMenusAndComboboxes,
   MAX_COMBOBOXES,
+  MAX_LISTBOX_BUTTONS,
   MAX_MENUS,
   MENU_TRIGGER_SOURCE,
   probeComboboxes,
+  probeListboxButtons,
   probeMenus,
 } from "./widgetsMenus.js";
 import {
@@ -32,11 +33,13 @@ import {
   guardedProbe,
   OPEN_PAGE,
   safe,
+  says,
   SETTLE_MS,
   SIDE_EFFECT_NAME,
   sleep,
   speech,
 } from "./widgetsShared.js";
+import { findTogglesAndRadios, MAX_RADIO_GROUPS, MAX_TOGGLES, probeRadioGroups, probeToggles } from "./widgetsToggles.js";
 
 const MAX_DISCLOSURES = 10;
 const MAX_TABLISTS = 5;
@@ -142,8 +145,6 @@ const FIND_FN = `function (scopeSel) {
   });
   return { disclosures: disclosures, tablists: tablists };
 }`;
-
-const says = (phrases: string[], state: string) => parseNvdaPhrase(phrases.join(", ")).states.includes(state);
 
 function disclosureState(page: Page, d: Disclosure): Promise<DisclosureState> {
   return page.evaluate(
@@ -432,11 +433,23 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
   const candidates = await findMenusAndComboboxes(page, scope ?? null);
   const menus = candidates.menus.filter((m) => !explicitSelectors.has(m.selector));
   const { comboboxes } = candidates;
+  const listboxButtons = candidates.listboxButtons.filter((b) => !explicitSelectors.has(b.selector));
+  const toggleCandidates = await findTogglesAndRadios(page, scope ?? null);
+  const toggles = toggleCandidates.toggles.filter((t) => !explicitSelectors.has(t.selector));
+  const { radioGroups } = toggleCandidates;
   const disclosures = found.disclosures.filter((d) => !explicitSelectors.has(d.selector));
   const { tablists } = found;
-  const probes = disclosures.length + tablists.length + triggers.length + menus.length + comboboxes.length;
+  const probes =
+    disclosures.length +
+    tablists.length +
+    triggers.length +
+    menus.length +
+    comboboxes.length +
+    listboxButtons.length +
+    toggles.length +
+    radioGroups.length;
   if (probes === 0 && dialogs.open.length === 0) {
-    push({ action: "No disclosures, tabs, dialogs, menus or comboboxes found", spoken: "", result: "info" });
+    push({ action: "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found", spoken: "", result: "info" });
     return [];
   }
   const bySelector = new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
@@ -463,6 +476,15 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
   if (comboboxes.length > MAX_COMBOBOXES) {
     push({ action: `Checked the first ${MAX_COMBOBOXES} of ${comboboxes.length} comboboxes`, spoken: "", result: "info" });
   }
+  if (listboxButtons.length > MAX_LISTBOX_BUTTONS) {
+    push({ action: `Checked the first ${MAX_LISTBOX_BUTTONS} of ${listboxButtons.length} listbox buttons`, spoken: "", result: "info" });
+  }
+  if (toggles.length > MAX_TOGGLES) {
+    push({ action: `Checked the first ${MAX_TOGGLES} of ${toggles.length} toggles`, spoken: "", result: "info" });
+  }
+  if (radioGroups.length > MAX_RADIO_GROUPS) {
+    push({ action: `Checked the first ${MAX_RADIO_GROUPS} of ${radioGroups.length} radio groups`, spoken: "", result: "info" });
+  }
 
   const original = page.url();
   try {
@@ -475,6 +497,9 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
         await probeDialogs(ctx, triggers.slice(0, MAX_DIALOG_TRIGGERS));
         await probeMenus(ctx, menus.slice(0, MAX_MENUS));
         await probeComboboxes(ctx, comboboxes.slice(0, MAX_COMBOBOXES));
+        await probeListboxButtons(ctx, listboxButtons.slice(0, MAX_LISTBOX_BUTTONS));
+        await probeToggles(ctx, toggles.slice(0, MAX_TOGGLES));
+        await probeRadioGroups(ctx, radioGroups.slice(0, MAX_RADIO_GROUPS));
       } finally {
         await removeFocusSentinel(page);
         guard.allowNavigation = true;
@@ -489,7 +514,10 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
   return issues;
 }
 
-/** Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5), opens dialogs, menus and comboboxes (max 5 each), then reloads the page. */
+/**
+ * Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5), opens dialogs, menus, comboboxes and listbox buttons,
+ * toggles checkboxes, switches and toggle buttons and moves radio selections (max 5 each), then reloads the page.
+ */
 export async function runWidgetsCheck(session: Session, opts: { dialogTriggers?: readonly string[] } = {}): Promise<CheckResult> {
   const transcript: TranscriptStep[] = [];
   try {

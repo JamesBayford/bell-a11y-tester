@@ -23,12 +23,13 @@ interface FocusInfo {
   activeRole: string;
 }
 
-// Rough NVDA stand-in: name, role, expanded/collapsed and selected of the focused element (or its active descendant) after each key.
+// Rough NVDA stand-in: name, role, expanded/collapsed, selected, checked and pressed of the focused element (or its active descendant) after each key.
 function describeFocus(page: Page): Promise<FocusInfo> {
   return page.evaluate(() => {
     const el = document.activeElement;
     if (!(el instanceof HTMLElement) || el === document.body) return { speech: "", role: "", activeRole: "" };
-    const own = el.getAttribute("role") ?? (el.localName === "button" ? "button" : "");
+    const input = el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio") ? el : null;
+    const own = el.getAttribute("role") ?? (el.localName === "button" ? "button" : (input?.type ?? ""));
     const role = own !== "" ? own : el.localName === "input" || el.localName === "textarea" ? "textbox" : "";
     const descendant = document.getElementById(el.getAttribute("aria-activedescendant") ?? "");
     if (descendant !== null) {
@@ -46,8 +47,19 @@ function describeFocus(page: Page): Promise<FocusInfo> {
     }
     const details = el.localName === "summary" && el.parentElement instanceof HTMLDetailsElement ? el.parentElement : null;
     const expanded = details ? String(details.open) : el.getAttribute("aria-expanded");
-    const states = [expanded === "true" ? "expanded" : expanded === "false" ? "collapsed" : "", el.getAttribute("aria-selected") === "true" ? "selected" : ""];
-    const name = el.getAttribute("aria-label") ?? el.textContent?.trim() ?? "";
+    // NVDA 2026.2 wording: checked/not checked/half checked, on/off for switches, pressed/not pressed.
+    const checked = input !== null ? (input.indeterminate ? "mixed" : String(input.checked)) : el.getAttribute("aria-checked");
+    const isSwitch = own === "switch";
+    const checkedWord =
+      checked === "true" ? (isSwitch ? "on" : "checked") : checked === "false" ? (isSwitch ? "off" : "not checked") : checked === "mixed" ? "half checked" : "";
+    const pressed = el.getAttribute("aria-pressed");
+    const states = [
+      expanded === "true" ? "expanded" : expanded === "false" ? "collapsed" : "",
+      el.getAttribute("aria-selected") === "true" ? "selected" : "",
+      checkedWord,
+      pressed === "true" ? "pressed" : pressed === "false" ? "not pressed" : "",
+    ];
+    const name = el.getAttribute("aria-label") ?? (input !== null ? (input.labels?.[0]?.textContent ?? "").trim() : el.textContent?.trim()) ?? "";
     return { speech: [name, own, ...states].filter((s) => s !== "").join(", "), role, activeRole: "" };
   });
 }

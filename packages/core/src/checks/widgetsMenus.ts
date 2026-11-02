@@ -2,11 +2,12 @@ import type { Page } from "playwright";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
 import { focusControlViaNvda } from "../runner/focusControl.js";
-import { matchExpectation } from "../speech/matchExpectation.js";
+import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { ElementRef } from "../types.js";
 import { makeIssue } from "./issue.js";
 import { DIALOG_TRIGGER_SOURCE } from "./widgetsDialogs.js";
 import {
+  announced,
   axName,
   type Ctx,
   firstLine,
@@ -22,6 +23,7 @@ import {
 
 export const MAX_MENUS = 5;
 export const MAX_COMBOBOXES = 5;
+export const MAX_LISTBOX_BUTTONS = 5;
 
 const ROLE_SOURCE = `function (el) {
   return el === null ? "" : (el.getAttribute("role") || "").trim().split(/\\s+/)[0].toLowerCase();
@@ -51,14 +53,14 @@ export const MENU_TRIGGER_SOURCE = `function (el) {
   return target === "menu";
 }`;
 
-// Called with (scopeSelector or null); usable menu triggers and comboboxes in scope, in document order.
+// Called with (scopeSelector or null); usable menu triggers, comboboxes and listbox buttons in scope, in document order.
 const FIND_FN = `function (scopeSel) {
   var uniqueSelector = (${uniqueSelectorSource});
   var snippet = (${snippetSource});
   var role = (${ROLE_SOURCE});
   var isMenuTrigger = (${MENU_TRIGGER_SOURCE});
   var root = scopeSel === null ? document.documentElement : document.querySelector(scopeSel);
-  if (root === null) return { menus: [], comboboxes: [] };
+  if (root === null) return { menus: [], comboboxes: [], listboxButtons: [] };
   function all(sel) {
     var list = Array.prototype.slice.call(root.querySelectorAll(sel));
     if (root.matches(sel)) list.unshift(root);
@@ -110,7 +112,16 @@ const FIND_FN = `function (scopeSel) {
     c.box = uniqueSelector(box);
     comboboxes.push(c);
   });
-  return { menus: menus, comboboxes: comboboxes };
+  var listboxButtons = [];
+  all("[aria-haspopup]").forEach(function (el) {
+    if ((el.getAttribute("aria-haspopup") || "").trim().toLowerCase() !== "listbox") return;
+    var implicit = el.localName === "button" || (el.localName === "input" && ["button", "submit", "reset"].indexOf(el.type) !== -1);
+    var r = role(el);
+    if (r !== "button" && !(r === "" && implicit)) return;
+    if (!usable(el) || isMenuTrigger(el)) return;
+    listboxButtons.push(found(el, clean(el.getAttribute("aria-label") || el.textContent)));
+  });
+  return { menus: menus, comboboxes: comboboxes, listboxButtons: listboxButtons };
 }`;
 
 // Called with (triggerSelector); whether the menu is open, focus is on the trigger, and the focused/active menu item.
@@ -254,6 +265,45 @@ const COMBO_STATE_FN = `function (sel, boxSel) {
   };
 }`;
 
+// Called with (buttonSelector); the button's aria-expanded, whether its listbox is shown, and the active and selected options.
+const LISTBOX_STATE_FN = `function (sel) {
+  var uniqueSelector = (${uniqueSelectorSource});
+  var role = (${ROLE_SOURCE});
+  var shown = (${SHOWN_SOURCE});
+  var t = document.querySelector(sel);
+  if (t === null) return { expanded: null, shown: false, onTrigger: false, option: null, selected: null };
+  function byIds(v) {
+    return (v || "").trim().split(/\\s+/).map(function (id) { return id ? document.getElementById(id) : null; }).filter(Boolean);
+  }
+  var list = byIds(t.getAttribute("aria-controls")).concat(byIds(t.getAttribute("aria-owns"))).filter(function (e) { return role(e) === "listbox"; })[0] || null;
+  if (list === null) {
+    list = Array.prototype.filter.call((t.parentElement || document.body).querySelectorAll("[role]"), function (m) {
+      return role(m) === "listbox" && (t.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    })[0] || null;
+  }
+  var active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  var option = null;
+  [active, t, list].forEach(function (e) {
+    if (option !== null || !e) return;
+    var d = document.getElementById(e.getAttribute("aria-activedescendant") || "");
+    if (d !== null && role(d) === "option") option = d;
+  });
+  if (option === null && active && role(active) === "option") option = active;
+  var selected = list === null ? null : Array.prototype.filter.call(list.querySelectorAll("[role]"), function (o) {
+    return role(o) === "option" && (o.getAttribute("aria-selected") || "").trim().toLowerCase() === "true";
+  })[0] || null;
+  function ref(o) { return o === null ? null : { selector: uniqueSelector(o), text: (o.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200) }; }
+  var expanded = t.getAttribute("aria-expanded");
+  return {
+    expanded: expanded === null ? null : expanded.trim().toLowerCase(),
+    shown: list !== null && shown(list),
+    onTrigger: active === t,
+    option: ref(option),
+    selected: ref(selected)
+  };
+}`;
+
 export interface Menu extends Found {
   /** First menu bar item with a submenu; opened with Down Arrow only, since it is itself a menu item. */
   bar: boolean;
@@ -279,8 +329,21 @@ interface ComboState {
   option: { selector: string; text: string } | null;
 }
 
-export function findMenusAndComboboxes(page: Page, scope: string | null): Promise<{ menus: Menu[]; comboboxes: Combobox[] }> {
-  return page.evaluate(`(${FIND_FN}).apply(null, ${JSON.stringify([scope])})`) as Promise<{ menus: Menu[]; comboboxes: Combobox[] }>;
+interface ListboxState {
+  /** Lowercased aria-expanded of the button; null when absent. */
+  expanded: string | null;
+  shown: boolean;
+  onTrigger: boolean;
+  /** Focused or aria-activedescendant option. */
+  option: { selector: string; text: string } | null;
+  /** First option with aria-selected="true". */
+  selected: { selector: string; text: string } | null;
+}
+
+type Candidates = { menus: Menu[]; comboboxes: Combobox[]; listboxButtons: Found[] };
+
+export function findMenusAndComboboxes(page: Page, scope: string | null): Promise<Candidates> {
+  return page.evaluate(`(${FIND_FN}).apply(null, ${JSON.stringify([scope])})`) as Promise<Candidates>;
 }
 
 const menuState = (page: Page, sel: string) => page.evaluate(`(${MENU_STATE_FN}).apply(null, ${JSON.stringify([sel])})`) as Promise<MenuState>;
@@ -288,10 +351,16 @@ const comboState = (page: Page, c: Combobox) =>
   page.evaluate(`(${COMBO_STATE_FN}).apply(null, ${JSON.stringify([c.selector, c.box])})`) as Promise<ComboState>;
 const comboChanged = (a: ComboState, b: ComboState) =>
   a.open !== b.open || a.onTarget !== b.onTarget || a.option?.selector !== b.option?.selector;
+const listboxState = (page: Page, sel: string) =>
+  page.evaluate(`(${LISTBOX_STATE_FN}).apply(null, ${JSON.stringify([sel])})`) as Promise<ListboxState>;
 
-const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
-const announced = (phrases: string[], name: string) =>
-  phrases.some((p) => matchExpectation(p, { name }).ok) || norm(phrases.join(" ")).includes(norm(name));
+// After Enter on a listbox button: "expanded", or the list or its active option (option is null while focus stays on the button).
+function listAnnounced(phrases: string[], option: string | null): boolean {
+  const p = parseNvdaPhrase(phrases.join(", "));
+  if (p.states.includes("expanded=true") || p.states.includes("selected=true")) return true;
+  if (p.roles.includes("list") || p.roles.includes("list item")) return true;
+  return option !== null && option !== "" && announced(phrases, option);
+}
 
 // NVDA consumes Escape in focus mode and leaving it may send one, so Escape is pressed only if still open.
 async function closeViaNvda(ctx: Ctx, isOpen: () => Promise<boolean>, element: ElementRef): Promise<boolean> {
@@ -545,6 +614,167 @@ async function probeCombobox(ctx: Ctx, combo: Combobox): Promise<void> {
   await guardedProbe(ctx, element, `"${name}" tried to navigate (blocked)`, () => withActivationBlocker(ctx, element, null, probe));
 }
 
+async function probeListboxButton(ctx: Ctx, button: Found): Promise<void> {
+  const { session, push, issues } = ctx;
+  const { page, driver } = session;
+  const element = ctx.ref(button);
+  const name = ctx.name(button);
+  const info = (action: string, spoken = "") => push({ action, spoken, element, result: "info" });
+  if (SIDE_EFFECT_NAME.test(name)) {
+    info("Skipped: name suggests a side effect");
+    return;
+  }
+  const read = () => listboxState(page, button.selector);
+  const isOpen = async () => {
+    const s = await read();
+    return s.shown || s.expanded === "true";
+  };
+
+  // Enter only on the button, then arrow keys and Escape; the blocker stops Enter or Space reaching an option.
+  const probe = async (): Promise<boolean> => {
+    if ((await read()).shown) {
+      info("List was already open; not probed");
+      return false;
+    }
+    const focus = await focusControlViaNvda(session, button.selector);
+    if (!focus.ok) {
+      info(`"${name}" could not be reached with Tab`);
+      return false;
+    }
+    info(`Tab to "${name}"`, speech(focus.spoken));
+    const spoken = await driver.press("Enter");
+    let state = await poll(read, (s) => s.shown);
+    let viaNvda = true;
+    if (!state.shown) {
+      if (!state.onTrigger) {
+        info(`Enter on "${name}"`, speech(spoken));
+        info("Focus moved away after Enter");
+        return true;
+      }
+      // NVDA's browse-mode Enter is a click; the same key sent to the page reaches keydown-only buttons.
+      await page.keyboard.press("Enter");
+      state = await poll(read, (s) => s.shown);
+      viaNvda = false;
+    }
+    const action = `Enter on "${name}"`;
+    const spokenText = speech(spoken);
+    if (!state.shown) {
+      info(action, spokenText);
+      // Not an issue here, as for disclosures: keyboard operability is covered by tabOrder.
+      info("The list did not open with Enter");
+      return true;
+    }
+
+    let finding: { message: string; expected: string; actual: string; heard: string } | undefined;
+    if (state.expanded === null) {
+      finding = {
+        message: `"${name}" opened its list but has no aria-expanded, so its state is not announced.`,
+        expected: "aria-expanded on the button, updated whenever the list opens or closes",
+        actual: "no aria-expanded",
+        heard: 'The list appears; NVDA does not say "expanded"',
+      };
+    } else if (state.expanded !== "true") {
+      finding = {
+        message: `After Enter on "${name}", its list was shown but aria-expanded stayed "${state.expanded}".`,
+        expected: 'aria-expanded="true"',
+        actual: `aria-expanded="${state.expanded}"`,
+        heard: 'The list appears but NVDA still says "collapsed"',
+      };
+    } else if (viaNvda && !listAnnounced(spoken, state.onTrigger ? null : ((state.option ?? state.selected)?.text ?? null))) {
+      finding = {
+        message: `NVDA did not say "expanded" or read the list after Enter on "${name}".`,
+        expected: '"expanded" or the list announced',
+        actual: spokenText === "" ? "nothing spoken" : `NVDA said "${spokenText}"`,
+        heard: 'NVDA does not say "expanded" or read the list',
+      };
+    }
+    const index = push({
+      action,
+      spoken: spokenText,
+      element,
+      expected: '"expanded" announced',
+      result: finding !== undefined ? "fail" : viaNvda ? "pass" : "info",
+    });
+    if (!viaNvda) info("Enter did not reach the page through NVDA");
+    if (finding !== undefined) {
+      issues.push(
+        makeIssue("widget-expanded-not-announced", {
+          message: finding.message,
+          element,
+          expected: finding.expected,
+          actual: finding.actual,
+          stepsToReproduce: [OPEN_PAGE, `Tab to "${name}"`, "Press Enter", finding.heard],
+          transcriptRefs: [index],
+        }),
+      );
+    }
+
+    const opened = state;
+    const moved = (s: ListboxState) => s.option?.selector !== opened.option?.selector || s.selected?.selector !== opened.selected?.selector;
+    const arrowSpoken = await driver.press("ArrowDown");
+    state = await poll(read, moved);
+    let arrowViaNvda = true;
+    if (!moved(state)) {
+      await page.keyboard.press("ArrowDown");
+      state = await poll(read, moved);
+      arrowViaNvda = false;
+    }
+    const arrowAction = `ArrowDown in the list of "${name}"`;
+    const current = state.option ?? state.selected;
+    if (!moved(state) || current === null) {
+      info(arrowAction, speech(arrowSpoken));
+      // As for comboboxes: a CSS-only highlight cannot be detected.
+      info("Down Arrow did not highlight an option");
+    } else if (!arrowViaNvda) {
+      info(arrowAction, speech(arrowSpoken));
+      info("Down Arrow did not reach the page through NVDA");
+    } else {
+      const optionName = await axName(page, current.selector);
+      if (optionName === undefined) info("Option name could not be read");
+      else {
+        const shown = safe(optionName.trim() || current.text) || "unnamed";
+        const ok = optionName.trim() !== "" && announced(arrowSpoken, optionName);
+        const arrowText = speech(arrowSpoken);
+        const optionIndex = push({
+          action: `Option "${shown}" highlighted in "${name}"`,
+          spoken: arrowText,
+          element,
+          expected: `"${shown}" announced`,
+          result: ok ? "pass" : "fail",
+        });
+        if (!ok) {
+          issues.push(
+            makeIssue("combobox-option-not-announced", {
+              message: `Listbox button "${name}" highlighted "${shown}", but NVDA did not announce it.`,
+              element,
+              expected: `NVDA says "${shown}" when the option is highlighted`,
+              actual:
+                optionName.trim() === "" ? "the option has no accessible name" : arrowText === "" ? "nothing spoken" : `NVDA said "${arrowText}"`,
+              stepsToReproduce: [OPEN_PAGE, `Tab to "${name}"`, "Press Enter, then ArrowDown", `NVDA does not say "${shown}"`],
+              transcriptRefs: [optionIndex],
+            }),
+          );
+        }
+      }
+    }
+
+    const closed = await closeViaNvda(ctx, isOpen, element);
+    const after = await read();
+    info(
+      !closed
+        ? "Escape: the list stayed open"
+        : after.onTrigger
+          ? "Escape: the list closed and focus returned to the button"
+          : "Escape: the list closed but focus did not return to the button",
+    );
+    // Reload: Down Arrow may have changed the selection.
+    return true;
+  };
+  await guardedProbe(ctx, element, `"${name}" tried to navigate (blocked)`, () =>
+    withActivationBlocker(ctx, element, button.selector, probe),
+  );
+}
+
 /** Opens each menu (NVDA Enter for speech, then page keys for 2.1.1) without activating items; errors stop only this probe. */
 export async function probeMenus(ctx: Ctx, menus: Menu[]): Promise<void> {
   try {
@@ -564,5 +794,18 @@ export async function probeComboboxes(ctx: Ctx, comboboxes: Combobox[]): Promise
   } catch (error) {
     const reason = firstLine(error);
     ctx.push({ action: reason === "" ? "Combobox probe stopped" : `Combobox probe stopped: ${reason}`, spoken: "", result: "info" });
+    // Later probes need the original page.
+    await restoreOriginal(ctx);
+  }
+}
+
+/** Opens each aria-haspopup="listbox" button with Enter through NVDA, moves with Down Arrow, closes with Escape; never selects an option. */
+export async function probeListboxButtons(ctx: Ctx, buttons: Found[]): Promise<void> {
+  try {
+    for (const b of buttons) await probeListboxButton(ctx, b);
+  } catch (error) {
+    const reason = firstLine(error);
+    ctx.push({ action: reason === "" ? "Listbox button probe stopped" : `Listbox button probe stopped: ${reason}`, spoken: "", result: "info" });
+    await restoreOriginal(ctx);
   }
 }

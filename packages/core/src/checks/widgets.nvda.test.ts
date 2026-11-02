@@ -109,3 +109,38 @@ describe("runWidgetsCheck menus and comboboxes with NVDA", { timeout: nvdaTestTi
     expect(forbiddenKeys, detail).toBe(0);
   });
 });
+
+// Good scope: 5 candidates need waitForFocus; one restore after the listbox button and the final reload.
+describe(
+  "runWidgetsCheck toggles, radio groups and listbox buttons with NVDA",
+  { timeout: nvdaTestTimeout({ focusCalls: 4, waitForFocusCalls: 5, workMs: 120_000 }) },
+  () => {
+    it("good controls: no issues", async () => {
+      const { result, detail, activated, forbiddenKeys } = await run("widgets-toggles.html", "#good");
+      expect(result.status, detail).toBe("completed");
+      expect(bySelector(result), detail).toEqual([]);
+      expect(result.transcript.filter((s) => s.result === "fail"), detail).toEqual([]);
+      expect(result.transcript.some((s) => /probe stopped/.test(s.action)), detail).toBe(false);
+      expect(activated, detail).toBe(0);
+      expect(forbiddenKeys, detail).toBe(0);
+      // Either path is fine; logged so the lead can see whether NVDA or the page-key fallback did the work.
+      for (const fallback of ["Arrow key did not reach the page through NVDA (browse mode)", "Space did not reach the page through NVDA"]) {
+        const count = result.transcript.filter((s) => s.action === fallback).length;
+        if (count > 0) console.info(`widgets-toggles #good: "${fallback}" x${count}`);
+      }
+    });
+
+    it("bad controls: the exact rule ids per element", async () => {
+      const { result, detail, activated, forbiddenKeys } = await run("widgets-toggles.html", "#bad");
+      expect(result.status, detail).toBe("completed");
+      expect(result.transcript.some((s) => /probe stopped/.test(s.action)), detail).toBe(false);
+      expect(bySelector(result), detail).toEqual([
+        ["radio-arrow-keys", "#tip-small"],
+        ["toggle-state-not-changed", "#dead-check"],
+        ["widget-expanded-not-announced", "#size"],
+      ]);
+      expect(activated, detail).toBe(0);
+      expect(forbiddenKeys, detail).toBe(0);
+    });
+  },
+);

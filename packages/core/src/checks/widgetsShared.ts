@@ -4,6 +4,8 @@ import { removeFocusSentinel } from "../runner/focusControl.js";
 import type { InteractionGuardState } from "../runner/interactionGuard.js";
 import { restorePage } from "../runner/restorePage.js";
 import type { Session } from "../runner/session.js";
+import { matchExpectation } from "../speech/matchExpectation.js";
+import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { ElementRef, Issue, TranscriptStep } from "../types.js";
 import { redactText } from "../util/redactText.js";
 
@@ -13,7 +15,7 @@ const POLL_MS = 1000;
 const POLL_INTERVAL_MS = 100;
 const MAX_NAME = 120;
 export const SIDE_EFFECT_NAME =
-  /\b(delete|remove|buy|purchase|pay|checkout|submit|send|sign out|log ?out|unsubscribe|deactivate|cancel (?:my )?(?:subscription|order|plan|account|booking)|close (?:my )?account|déconnexion|supprimer|acheter|payer|se désabonner|désabonner|résilier|désactiver)\b/i;
+  /\b(delete|remove|buy|purchase|pay|auto[- ]?pay|checkout|submit|send|sign out|log ?out|unsubscribe|deactivate|cancel (?:my )?(?:subscription|order|plan|account|booking)|close (?:my )?account|déconnexion|supprimer|acheter|payer|se désabonner|désabonner|résilier|désactiver)\b/i;
 export const OPEN_PAGE = "Open the page in Chrome with NVDA running";
 
 export interface Found {
@@ -37,6 +39,12 @@ export interface Ctx {
 export const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : "");
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export const speech = (phrases: string[]) => redactText(phrases.join(" | "));
+/** Whether NVDA spoke a state, e.g. "expanded=true" or "checked=false". */
+export const says = (phrases: string[], state: string) => parseNvdaPhrase(phrases.join(", ")).states.includes(state);
+
+const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+export const announced = (phrases: string[], name: string) =>
+  phrases.some((p) => matchExpectation(p, { name }).ok) || norm(phrases.join(" ")).includes(norm(name));
 
 export function safe(text: string): string {
   const t = redactText(text.replace(/\s+/g, " ").trim());
@@ -77,6 +85,7 @@ export async function restoreOriginal(ctx: Ctx): Promise<void> {
 export async function guardedProbe(ctx: Ctx, element: ElementRef, blockedAction: string, probe: () => Promise<boolean>): Promise<void> {
   const { guard } = ctx;
   guard.navigationBlocked = false;
+  guard.requestsBlocked = 0;
   await guard.retarget();
   const focusLeft = await probe();
   const blocked = guard.navigationBlocked;

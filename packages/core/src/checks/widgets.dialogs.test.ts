@@ -446,7 +446,7 @@ describe("runWidgetsCheck: explicit dialog triggers", { timeout: 60_000 }, () =>
   it("a plain button is not probed without dialogTriggers and is fully probed with it", async () => {
     dialogsPage("plain.html", PLAIN_DIALOG);
     const without = await run("plain.html");
-    expect(actions(without.result)).toEqual(["No disclosures, tabs, dialogs, menus or comboboxes found"]);
+    expect(actions(without.result)).toEqual(["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found"]);
     expect(without.driver.presses).toEqual([]);
 
     const { result, driver } = await run("plain.html", { dialogTriggers: ["#open"] });
@@ -468,7 +468,7 @@ describe("runWidgetsCheck: explicit dialog triggers", { timeout: 60_000 }, () =>
       'Dialog trigger ".twin" matched 2 elements; skipped',
       'Dialog trigger "#ghost" matched 0 elements; skipped',
       'Dialog trigger "[[" is not a valid CSS selector; skipped',
-      "No disclosures, tabs, dialogs, menus or comboboxes found",
+      "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found",
     ]);
     expect(result.transcript.every((s) => s.result === "info")).toBe(true);
     expect(driver.presses).toEqual([]);
