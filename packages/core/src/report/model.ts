@@ -141,6 +141,22 @@ const PAGE_LEVEL_RULES: ReadonlySet<string> = new Set([
   "axe/landmark-one-main",
 ]);
 
+// Page-structure rules that make no sense for an isolated component; not reported in component mode.
+export const COMPONENT_EXCLUDED_RULES: ReadonlySet<string> = new Set([
+  "heading-no-h1",
+  "landmark-no-main",
+  "content-outside-landmark",
+  "axe/landmark-one-main",
+  "axe/page-has-heading-one",
+  "axe/bypass",
+  "axe/region",
+  "axe/document-title",
+  "axe/html-has-lang",
+  "axe/html-lang-valid",
+  "axe/html-xml-lang-mismatch",
+  "axe/meta-viewport",
+]);
+
 // Criteria where "no axe violation" is a reasonable automated signal; everything else needs manual judgement.
 export const AXE_COVERAGE: readonly ScId[] = [
   "1.1.1", // image-alt, input-image-alt, svg-img-alt, role-img-alt, object-alt: presence of a text alternative
@@ -152,7 +168,7 @@ export const AXE_COVERAGE: readonly ScId[] = [
   "4.1.2", // button-name, label, aria-* name/role/attr rules, nested-interactive, aria-hidden-focus
 ];
 
-// Axe checks these on the document, so a scoped run does not cover them.
+// Axe checks these on the document, so a scoped or component run does not cover them.
 export const PAGE_LEVEL_CRITERIA: readonly ScId[] = ["2.4.1", "2.4.2", "3.1.1"];
 
 // Criteria our own checks test fully enough for an honest "no-issues-found"; advisory rules never count.
@@ -328,7 +344,8 @@ export function buildReportModel(run: RunResult, diff?: RunDiff): ReportModel {
     bySeverity[severity]++;
   }
 
-  const axeCoverage = run.meta.scope === undefined ? AXE_COVERAGE : AXE_COVERAGE.filter((sc) => !PAGE_LEVEL_CRITERIA.includes(sc));
+  const pageLevel = run.meta.scope === undefined && run.meta.component !== true;
+  const axeCoverage = pageLevel ? AXE_COVERAGE : AXE_COVERAGE.filter((sc) => !PAGE_LEVEL_CRITERIA.includes(sc));
   const covered = new Set<string>();
   for (const r of run.results) {
     if (r.status !== "completed") continue;

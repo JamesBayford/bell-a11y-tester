@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -86,6 +86,7 @@ class FailingStopDriver extends FakeDriver {
 
 let tmp: string;
 let url: string;
+let storyDir: string;
 let dirs = 0;
 const freshDir = () => path.join(tmp, `out-${dirs++}`);
 
@@ -97,6 +98,12 @@ beforeAll(async () => {
   const file = path.join(tmp, "page.html");
   await writeFile(file, `<!doctype html><html lang="en"><head><title>Audit</title></head><body>${BODY}</body></html>`);
   url = pathToFileURL(file).href;
+  storyDir = path.join(tmp, "storybook");
+  await mkdir(storyDir);
+  await writeFile(
+    path.join(storyDir, "iframe.html"),
+    '<!doctype html><html lang="en"><head><title>Story</title></head><body><div id="root"><p>Plan details</p><button type="button">Save</button></div></body></html>',
+  );
 });
 afterAll(async () => {
   await rm(tmp, { recursive: true, force: true });
@@ -153,6 +160,90 @@ describe("runAudit validation", () => {
     const driver = new FakeDriver();
     await expect(audit({ outDir: path.join(file, "reports") }, driver)).rejects.toThrow(/outDir could not be created/);
     expect(driver.starts).toBe(0);
+  });
+
+  it.each(["yes", 1, null])("rejects component %j before starting the driver", async (component) => {
+    const driver = new FakeDriver();
+    await expect(audit({ component: component as unknown as boolean }, driver)).rejects.toThrow("runAudit: component must be true or false.");
+    expect(driver.starts).toBe(0);
+  });
+
+  it.each([
+    ["not a list", "#open"],
+    ["an empty selector", ["#open", ""]],
+    ["a blank selector", ["  "]],
+    ["a non-string", [1]],
+    ["too many", ["#a", "#b", "#c", "#d", "#e", "#f"]],
+    ["a too long selector", [`#${"a".repeat(500)}`]],
+  ])("rejects dialogTriggers with %s before starting the driver", async (_label, dialogTriggers) => {
+    const driver = new FakeDriver();
+    await expect(audit({ dialogTriggers: dialogTriggers as unknown as string[] }, driver)).rejects.toThrow(/runAudit: dialogTriggers must be a list/);
+    expect(driver.starts).toBe(0);
+  });
+
+  it("rejects a Storybook docs URL before creating outDir", async () => {
+    const outDir = path.join(tmp, `docs-${dirs++}`);
+    await expect(validateAuditOptions({ url: "https://sb.example.com/?path=/docs/button--docs", outDir })).rejects.toThrow(
+      "Storybook docs pages are not supported; open the story itself (path=/story/...).",
+    );
+    await expect(stat(outDir)).rejects.toThrow();
+  });
+});
+
+describe("runAudit: Storybook and component mode", { timeout: 60_000 }, () => {
+  const PAGE_LEVEL = ["heading-no-h1", "landmark-no-main", "axe/landmark-one-main"];
+  const storyUrl = () => `${pathToFileURL(storyDir).href}/?path=/story/button--primary&token=x`;
+  const ruleIds = (results: readonly { issues: readonly { ruleId: string }[] }[]) => results.flatMap((r) => r.issues.map((i) => i.ruleId));
+
+  it("tests a story's iframe page in component mode without page-level rules", async () => {
+    const { run, notes } = await audit({ url: storyUrl(), checks: ["headings", "landmarks", "axe"], screenshots: false });
+    expect(run.meta).toMatchObject({
+      url: pathToFileURL(path.join(storyDir, "iframe.html")).href,
+      storyId: "button--primary",
+      component: true,
+    });
+    const ids = ruleIds(run.results);
+    for (const id of [...PAGE_LEVEL, "content-outside-landmark", "axe/page-has-heading-one"]) expect(ids).not.toContain(id);
+    for (const r of run.results) {
+      expect(r.transcript.at(-1)).toMatchObject({
+        index: r.transcript.length - 1,
+        checkId: r.checkId,
+        action: expect.stringMatching(/^Component mode: skipped \d+ issues? from \d+ page-level rules?$/),
+        result: "info",
+      });
+    }
+    expect(notes).toContain('Storybook story "button--primary": tested its iframe page in component mode.');
+    expect(notes.join(" ")).not.toMatch(/file:|token/);
+    const model = buildReportModel(run);
+    for (const sc of ["2.4.1", "2.4.2", "3.1.1"]) expect(model.criteria.find((c) => c.sc === sc)?.status).toBe("not-checked");
+  });
+
+  it("component: false (--page) keeps page-level rules for a story", async () => {
+    const { run, notes } = await audit({ url: storyUrl(), component: false, checks: ["headings", "landmarks", "axe"], screenshots: false });
+    expect(run.meta.storyId).toBe("button--primary");
+    expect(run.meta.component).toBeUndefined();
+    expect(ruleIds(run.results)).toEqual(expect.arrayContaining(PAGE_LEVEL));
+    expect(run.results.flatMap((r) => r.transcript).some((s) => s.action.startsWith("Component mode"))).toBe(false);
+    expect(notes).toContain('Storybook story "button--primary": tested its iframe page as a full page.');
+  });
+
+  it("component: true on a plain page removes page-level rules without a Storybook note", async () => {
+    const plain = pathToFileURL(path.join(storyDir, "iframe.html")).href;
+    const { run, notes } = await audit({ url: plain, component: true, checks: ["headings"], screenshots: false });
+    expect(run.meta.component).toBe(true);
+    expect(ruleIds(run.results)).not.toContain("heading-no-h1");
+    expect(run.results[0]?.transcript.at(-1)?.action).toBe("Component mode: skipped 1 issue from 1 page-level rule");
+    expect(notes).toEqual([]);
+  });
+
+  it("keeps component and full-page history of a story apart", async () => {
+    const historyDir = freshDir();
+    const first = await audit({ url: storyUrl(), historyDir, checks: ["headings"], screenshots: false });
+    const asPage = await audit({ url: storyUrl(), component: false, historyDir, checks: ["headings"], screenshots: false });
+    expect(asPage.diff?.compared).toBe(false);
+    const second = await audit({ url: storyUrl(), historyDir, checks: ["headings"], screenshots: false });
+    expect(second.diff?.compared).toBe(true);
+    expect(second.diff?.previousStartedAt).toBe(first.run.meta.startedAt);
   });
 });
 

@@ -19,11 +19,14 @@ beforeEach(() => {
   server.requests.length = 0;
 });
 
-async function run(name: string, opts: { scope?: string; driver?: WidgetDriver } = {}): Promise<{ result: CheckResult; driver: WidgetDriver }> {
+async function run(
+  name: string,
+  opts: { scope?: string; driver?: WidgetDriver; dialogTriggers?: string[] } = {},
+): Promise<{ result: CheckResult; driver: WidgetDriver }> {
   const driver = opts.driver ?? new WidgetDriver();
   const result = await withSession(
     { url: server.url(name), driver, headless: true, ...(opts.scope !== undefined && { scope: opts.scope }) },
-    (s) => runWidgetsCheck(s),
+    (s) => runWidgetsCheck(s, { dialogTriggers: opts.dialogTriggers ?? [] }),
   );
   return { result, driver };
 }
@@ -422,5 +425,117 @@ describe("runWidgetsCheck: dialogs", { timeout: 60_000 }, () => {
     expect(result.issues.filter((i) => i.ruleId === "dialog-focus-escapes")).toEqual([]);
     expect(result.transcript.find((s) => s.action.endsWith('in dialog "Map"'))?.result).toBe("pass");
     expect(heard).toContain("Map frame");
+  });
+});
+
+// A plain button with no aria-haspopup/aria-controls that opens a native modal.
+const PLAIN_DIALOG =
+  '<button id="open" type="button" onclick="document.getElementById(\'settings\').showModal()">Open Dialog</button>' +
+  '<dialog id="settings" aria-labelledby="settings-title"><h2 id="settings-title">Settings</h2>' +
+  '<label>Email <input type="email" autofocus></label>' +
+  '<button type="button" onclick="this.closest(\'dialog\').close()">Close</button></dialog>';
+const FULL_PROBE = ["Tab", "Enter", "Tab", "Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "Escape"];
+const FULL_JUDGED = [
+  ['Enter on "Open Dialog"', "pass"],
+  ['Tab 4 times and Shift+Tab 4 times in dialog "Settings"', "pass"],
+  ["Escape", "pass"],
+  ["Focus after closing with Escape", "pass"],
+];
+
+describe("runWidgetsCheck: explicit dialog triggers", { timeout: 60_000 }, () => {
+  it("a plain button is not probed without dialogTriggers and is fully probed with it", async () => {
+    dialogsPage("plain.html", PLAIN_DIALOG);
+    const without = await run("plain.html");
+    expect(actions(without.result)).toEqual(["No disclosures, tabs, dialogs, menus or comboboxes found"]);
+    expect(without.driver.presses).toEqual([]);
+
+    const { result, driver } = await run("plain.html", { dialogTriggers: ["#open"] });
+    expect(result.status).toBe("completed");
+    expect(result.issues).toEqual([]);
+    expect(judged(result)).toEqual(FULL_JUDGED);
+    expect(driver.presses).toEqual(FULL_PROBE);
+  });
+
+  it("skips selectors that match no visible element, several elements, or are invalid", async () => {
+    dialogsPage(
+      "explicit-matches.html",
+      '<button class="twin" type="button">Open A</button><button class="twin" type="button">Open B</button>' +
+        '<button id="ghost" type="button" hidden>Ghost</button>',
+    );
+    const { result, driver } = await run("explicit-matches.html", { dialogTriggers: ["#nope", ".twin", "#ghost", "[["] });
+    expect(actions(result)).toEqual([
+      'Dialog trigger "#nope" matched 0 elements; skipped',
+      'Dialog trigger ".twin" matched 2 elements; skipped',
+      'Dialog trigger "#ghost" matched 0 elements; skipped',
+      'Dialog trigger "[[" is not a valid CSS selector; skipped',
+      "No disclosures, tabs, dialogs, menus or comboboxes found",
+    ]);
+    expect(result.transcript.every((s) => s.result === "info")).toBe(true);
+    expect(driver.presses).toEqual([]);
+  });
+
+  it("skips an explicit trigger whose name suggests a side effect", async () => {
+    dialogsPage("explicit-side-effect.html", '<button id="wipe" type="button" onclick="fetch(\'/wiped\')">Delete everything</button>');
+    const { result, driver } = await run("explicit-side-effect.html", { dialogTriggers: ["#wipe"] });
+    expect(actions(result)).toEqual(["Skipped: name suggests a side effect"]);
+    expect(driver.presses).toEqual([]);
+    expect(server.requests.map((r) => r.path)).not.toContain("/wiped");
+  });
+
+  it("closes a modal open at load before the trigger, probes it, and restores the page with the modal open", async () => {
+    dialogsPage(
+      "explicit-at-load.html",
+      '<dialog id="welcome" aria-labelledby="welcome-title"><h2 id="welcome-title">Welcome</h2>' +
+        '<button type="button" onclick="this.closest(\'dialog\').close()">Got it</button></dialog>' +
+        PLAIN_DIALOG +
+        '<script>document.getElementById("welcome").showModal();</script>',
+    );
+    const driver = new WidgetDriver();
+    let original = "";
+    const result = await withSession({ url: server.url("explicit-at-load.html"), driver, headless: true }, async (s) => {
+      original = await s.page.content();
+      expect(await s.page.evaluate(() => document.getElementById("welcome")?.matches(":modal"))).toBe(true);
+      const out = await runWidgetsCheck(s, { dialogTriggers: ["#open"] });
+      expect(await s.page.content()).toBe(original);
+      expect(await s.page.evaluate(() => document.getElementById("welcome")?.matches(":modal"))).toBe(true);
+      return out;
+    });
+    expect(result.issues).toEqual([]);
+    expect(actions(result).slice(0, 3)).toEqual([
+      "1 dialog open at load (name checked only)",
+      "Dialog open at load",
+      "Closed the dialog open at load to reach the trigger",
+    ]);
+    expect(judged(result)).toEqual([["Dialog open at load", "pass"], ...FULL_JUDGED]);
+    expect(driver.presses).toEqual(FULL_PROBE);
+  });
+
+  it("skips a trigger behind a modal open at load that Escape does not close", async () => {
+    dialogsPage(
+      "explicit-stuck.html",
+      '<div id="gate" role="dialog" aria-modal="true" aria-label="Age check"><button type="button">Confirm</button></div>' + PLAIN_DIALOG,
+    );
+    const { result, driver } = await run("explicit-stuck.html", { dialogTriggers: ["#open"] });
+    expect(actions(result)).toContain("Trigger is behind an open dialog that could not be closed; skipped");
+    expect(actions(result)).not.toContain('Enter on "Open Dialog"');
+    expect(driver.presses).toEqual([]);
+  });
+
+  it("puts explicit triggers first, dedupes them with detected ones and caps the total at 5", async () => {
+    const range = Array.from({ length: 6 }, (_, k) => k + 1);
+    dialogsPage(
+      "explicit-cap.html",
+      range.map((n) => `<button id="o${n}" type="button" aria-haspopup="dialog">Open ${n}</button>`).join("") +
+        '<button id="extra" type="button">Extra</button>',
+    );
+    const { result } = await run("explicit-cap.html", { dialogTriggers: ["#o6", "#extra"] });
+    expect(actions(result)[0]).toBe("Checked the first 5 of 7 dialog triggers");
+    expect(actions(result).filter((a) => a.startsWith("Enter on "))).toEqual([
+      'Enter on "Open 6"',
+      'Enter on "Extra"',
+      'Enter on "Open 1"',
+      'Enter on "Open 2"',
+      'Enter on "Open 3"',
+    ]);
   });
 });

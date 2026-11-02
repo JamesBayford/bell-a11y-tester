@@ -9,7 +9,14 @@ import type { Session } from "../runner/session.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js";
 import { elementRef, makeIssue } from "./issue.js";
-import { checkOpenDialogs, DIALOG_TRIGGER_SOURCE, findDialogs, MAX_DIALOG_TRIGGERS, probeDialogs } from "./widgetsDialogs.js";
+import {
+  checkOpenDialogs,
+  DIALOG_TRIGGER_SOURCE,
+  findDialogs,
+  findExplicitDialogTriggers,
+  MAX_DIALOG_TRIGGERS,
+  probeDialogs,
+} from "./widgetsDialogs.js";
 import {
   findMenusAndComboboxes,
   MAX_COMBOBOXES,
@@ -398,7 +405,7 @@ async function probeTablist(ctx: Ctx, list: TabList): Promise<void> {
   });
 }
 
-async function check(session: Session, transcript: TranscriptStep[]): Promise<Issue[]> {
+async function check(session: Session, transcript: TranscriptStep[], dialogTriggers: readonly string[]): Promise<Issue[]> {
   const { page, scope } = session;
   const push = (step: Omit<TranscriptStep, "index" | "checkId">) => {
     const index = transcript.length;
@@ -410,9 +417,24 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
     tablists: TabList[];
   };
   const dialogs = await findDialogs(page, scope ?? null);
-  const { menus, comboboxes } = await findMenusAndComboboxes(page, scope ?? null);
-  const { disclosures, tablists } = found;
-  const probes = disclosures.length + tablists.length + dialogs.triggers.length + menus.length + comboboxes.length;
+  // Stories often render dialogs in portals, so explicit triggers are looked up outside the scope too.
+  if (scope !== undefined && dialogTriggers.length > 0) {
+    push({ action: "Dialog triggers from --dialog-trigger are searched in the whole page, not only the scope", spoken: "", result: "info" });
+  }
+  const explicit = await findExplicitDialogTriggers(page, dialogTriggers);
+  for (const action of explicit.skipped) push({ action, spoken: "", result: "info" });
+  // Explicit triggers first; side-effect names are still skipped by the probe.
+  const triggers: Found[] = [];
+  for (const t of [...explicit.triggers, ...dialogs.triggers]) {
+    if (!triggers.some((x) => x.selector === t.selector)) triggers.push(t);
+  }
+  const explicitSelectors = new Set(explicit.triggers.map((t) => t.selector));
+  const candidates = await findMenusAndComboboxes(page, scope ?? null);
+  const menus = candidates.menus.filter((m) => !explicitSelectors.has(m.selector));
+  const { comboboxes } = candidates;
+  const disclosures = found.disclosures.filter((d) => !explicitSelectors.has(d.selector));
+  const { tablists } = found;
+  const probes = disclosures.length + tablists.length + triggers.length + menus.length + comboboxes.length;
   if (probes === 0 && dialogs.open.length === 0) {
     push({ action: "No disclosures, tabs, dialogs, menus or comboboxes found", spoken: "", result: "info" });
     return [];
@@ -432,8 +454,8 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
   if (tablists.length > MAX_TABLISTS) {
     push({ action: `Checked the first ${MAX_TABLISTS} of ${tablists.length} tab lists`, spoken: "", result: "info" });
   }
-  if (dialogs.triggers.length > MAX_DIALOG_TRIGGERS) {
-    push({ action: `Checked the first ${MAX_DIALOG_TRIGGERS} of ${dialogs.triggers.length} dialog triggers`, spoken: "", result: "info" });
+  if (triggers.length > MAX_DIALOG_TRIGGERS) {
+    push({ action: `Checked the first ${MAX_DIALOG_TRIGGERS} of ${triggers.length} dialog triggers`, spoken: "", result: "info" });
   }
   if (menus.length > MAX_MENUS) {
     push({ action: `Checked the first ${MAX_MENUS} of ${menus.length} menus`, spoken: "", result: "info" });
@@ -450,7 +472,7 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
       try {
         for (const d of disclosures.slice(0, MAX_DISCLOSURES)) await probeDisclosure(ctx, d);
         for (const l of tablists.slice(0, MAX_TABLISTS)) await probeTablist(ctx, l);
-        await probeDialogs(ctx, dialogs.triggers.slice(0, MAX_DIALOG_TRIGGERS));
+        await probeDialogs(ctx, triggers.slice(0, MAX_DIALOG_TRIGGERS));
         await probeMenus(ctx, menus.slice(0, MAX_MENUS));
         await probeComboboxes(ctx, comboboxes.slice(0, MAX_COMBOBOXES));
       } finally {
@@ -468,10 +490,10 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
 }
 
 /** Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5), opens dialogs, menus and comboboxes (max 5 each), then reloads the page. */
-export async function runWidgetsCheck(session: Session): Promise<CheckResult> {
+export async function runWidgetsCheck(session: Session, opts: { dialogTriggers?: readonly string[] } = {}): Promise<CheckResult> {
   const transcript: TranscriptStep[] = [];
   try {
-    const issues = await check(session, transcript);
+    const issues = await check(session, transcript, opts.dialogTriggers ?? []);
     return { checkId: "widgets", status: "completed", transcript, issues };
   } catch (error) {
     // First line only, so stacks or quoted page text never reach the report.

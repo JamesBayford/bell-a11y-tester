@@ -95,6 +95,36 @@ const FIND_FN = `function (scopeSel) {
   return { open: open, triggers: triggers };
 }`;
 
+// Called with (selectors); for each, the visible match count (-1: invalid selector) and the element when exactly one.
+const EXPLICIT_FN = `function (sels) {
+  var uniqueSelector = (${uniqueSelectorSource});
+  var snippet = (${snippetSource});
+  return sels.map(function (sel) {
+    var list;
+    try { list = Array.prototype.slice.call(document.querySelectorAll(sel)); } catch (e) { return { count: -1, found: null }; }
+    var visible = list.filter(function (el) { return el.checkVisibility(); });
+    if (visible.length !== 1) return { count: visible.length, found: null };
+    var el = visible[0];
+    if (el.matches(":disabled") || (el.getAttribute("aria-disabled") || "").trim().toLowerCase() === "true") {
+      return { count: 1, disabled: true, found: null };
+    }
+    var label = (el.getAttribute("aria-label") || el.textContent || "").replace(/\\s+/g, " ").trim();
+    return { count: 1, found: { selector: uniqueSelector(el), html: snippet(el), label: label } };
+  });
+}`;
+
+// Called with (trigger selector); true while a modal dialog that does not contain the trigger is open.
+const BEHIND_MODAL_FN = `function (sel) {
+  var shown = (${SHOWN_SOURCE});
+  var trigger = document.querySelector(sel);
+  return Array.prototype.some.call(document.querySelectorAll('dialog, [aria-modal="true" i]'), function (d) {
+    var nativeModal = false;
+    try { nativeModal = d.localName === "dialog" && d.matches(":modal"); } catch (e) {}
+    var modal = nativeModal || ((d.getAttribute("aria-modal") || "").trim().toLowerCase() === "true" && shown(d));
+    return modal && (trigger === null || !d.contains(trigger));
+  });
+}`;
+
 const SNAPSHOT_EXPR = `(function () {
   window[Symbol.for(${JSON.stringify(STASH_KEY)})] = { before: (${VISIBLE_DIALOGS_SOURCE})(), dialog: null, shown: (${SHOWN_SOURCE}) };
 })()`;
@@ -163,6 +193,27 @@ interface DialogState {
 
 export function findDialogs(page: Page, scope: string | null): Promise<{ open: Found[]; triggers: Found[] }> {
   return page.evaluate(`(${FIND_FN}).apply(null, ${JSON.stringify([scope])})`) as Promise<{ open: Found[]; triggers: Found[] }>;
+}
+
+/** User-named dialog triggers; each must match exactly one visible element, else a skip message is returned. */
+export async function findExplicitDialogTriggers(page: Page, selectors: readonly string[]): Promise<{ triggers: Found[]; skipped: string[] }> {
+  if (selectors.length === 0) return { triggers: [], skipped: [] };
+  const results = (await page.evaluate(`(${EXPLICIT_FN}).apply(null, ${JSON.stringify([selectors])})`)) as {
+    count: number;
+    disabled?: boolean;
+    found: Found | null;
+  }[];
+  const triggers: Found[] = [];
+  const skipped: string[] = [];
+  selectors.forEach((sel, k) => {
+    const r = results[k];
+    const label = `Dialog trigger "${safe(sel)}"`;
+    if (r?.found) triggers.push(r.found);
+    else if (r?.disabled === true) skipped.push(`${label} is disabled; skipped`);
+    else if (r?.count === -1) skipped.push(`${label} is not a valid CSS selector; skipped`);
+    else skipped.push(`${label} matched ${r?.count ?? 0} elements; skipped`);
+  });
+  return { triggers, skipped };
 }
 
 function readState(page: Page, triggerSel: string): Promise<DialogState> {
@@ -242,11 +293,23 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
       }),
     );
 
+  // The background of a modal open at load is inert; checked before every trigger because restores reopen it.
+  const behindModal = () => page.evaluate(`(${BEHIND_MODAL_FN}).apply(null, ${JSON.stringify([trigger.selector])})`) as Promise<boolean>;
+  const atLoad = { closed: false };
   await guardedProbe(ctx, element, `"${name}" tried to navigate (blocked)`, async () => {
+    if (await behindModal()) {
+      await page.keyboard.press("Escape");
+      if (await poll(behindModal, (blocked) => !blocked)) {
+        info("Trigger is behind an open dialog that could not be closed; skipped");
+        return true;
+      }
+      info("Closed the dialog open at load to reach the trigger");
+      atLoad.closed = true;
+    }
     const focus = await focusControlViaNvda(session, trigger.selector);
     if (!focus.ok) {
       info(`"${name}" could not be reached with Tab`);
-      return false;
+      return atLoad.closed;
     }
     await page.evaluate(SNAPSHOT_EXPR);
     const enter = await driver.press("Enter");
@@ -443,6 +506,10 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
     }
     return true;
   });
+  // guardedProbe has reloaded the page; a dismissal the page remembers keeps the modal closed.
+  if (atLoad.closed && !(await poll(behindModal, (open) => open))) {
+    info("The dialog open at load did not reopen after reload; later checks see the page without it");
+  }
 }
 
 /** Opens each dialog trigger through NVDA and checks name, focus move, containment, Escape and focus return; errors stop only this probe. */

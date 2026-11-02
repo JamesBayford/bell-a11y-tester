@@ -5,5 +5,5 @@ coverage/
 reports/
 .auth/
 *.storageState.json
-history/
+/history/
 .env*

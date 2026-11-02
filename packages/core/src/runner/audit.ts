@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { runAxeCheck, validateAxeOptions, type AxeOptions } from "../checks/axe.js";
@@ -8,15 +9,26 @@ import { runLinksCheck, validateLinksOptions, type LinksOptions } from "../check
 import { runQuickNavCheck } from "../checks/quickNav.js";
 import { runTabOrderCheck, validateTabOrderOptions, type TabOrderOptions } from "../checks/tabOrder.js";
 import { runWidgetsCheck } from "../checks/widgets.js";
+import { MAX_DIALOG_TRIGGERS } from "../checks/widgetsDialogs.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { diffRuns, type RunDiff } from "../history/diff.js";
 import { loadPreviousRun, saveRun } from "../history/store.js";
 import { writeReport } from "../report/html.js";
-import { buildReportModel } from "../report/model.js";
+import { buildReportModel, COMPONENT_EXCLUDED_RULES } from "../report/model.js";
 import { captureScreenshots } from "../report/screenshots.js";
-import { CHECK_IDS, RUN_SCHEMA_VERSION, type CheckId, type CheckResult, type Issue, type RunMeta, type RunResult } from "../types.js";
+import {
+  CHECK_IDS,
+  RUN_SCHEMA_VERSION,
+  type CheckId,
+  type CheckResult,
+  type Issue,
+  type RunMeta,
+  type RunResult,
+  type TranscriptStep,
+} from "../types.js";
 import { VERSION } from "../version.js";
 import { withSession, type Session } from "./session.js";
+import { resolveStorybookUrl } from "./storybook.js";
 
 export interface AuditOptions {
   url: string;
@@ -38,6 +50,10 @@ export interface AuditOptions {
   links?: LinksOptions;
   /** Default false: the forms check presses each form's submit button. Use only on test environments. */
   submitForms?: boolean;
+  /** Skip page-level rules (no h1, no main, bypass blocks...). Default: true for Storybook story URLs, else false. */
+  component?: boolean;
+  /** CSS selectors of controls that open a dialog without aria-haspopup/aria-controls; max 5. */
+  dialogTriggers?: string[];
   onProgress?: (event: { checkId: CheckId; phase: "start" | "done"; status?: CheckResult["status"] }) => void;
 }
 
@@ -57,13 +73,14 @@ export interface AuditResult {
 const RUN_ORDER = ["headings", "landmarks", "forms", "quickNav", "widgets", "axe", "tabOrder", "links"] as const;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 const MAX_ERROR = 300;
+const MAX_SELECTOR = 500;
 
 const RUNNERS: Record<CheckId, (s: Session, o: AuditOptions) => Promise<CheckResult>> = {
   headings: (s) => runHeadingsCheck(s),
   landmarks: (s) => runLandmarksCheck(s),
   forms: (s, o) => runFormsCheck(s, { submitForms: o.submitForms === true }),
   quickNav: (s) => runQuickNavCheck(s),
-  widgets: (s) => runWidgetsCheck(s),
+  widgets: (s, o) => runWidgetsCheck(s, { dialogTriggers: o.dialogTriggers ?? [] }),
   tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
   axe: (s, o) => runAxeCheck(s, o.axe),
   links: (s, o) => runLinksCheck(s, o.links),
@@ -76,6 +93,23 @@ const errorCode = (error: unknown) => {
   return typeof code === "string" ? ` (${code})` : "";
 };
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function withoutPageLevelRules(result: CheckResult): CheckResult {
+  const issues = result.issues.filter((i) => !COMPONENT_EXCLUDED_RULES.has(i.ruleId));
+  const removed = result.issues.length - issues.length;
+  if (removed === 0) return result;
+  const rules = new Set(result.issues.filter((i) => COMPONENT_EXCLUDED_RULES.has(i.ruleId)).map((i) => i.ruleId)).size;
+  const step: TranscriptStep = {
+    index: result.transcript.length,
+    checkId: result.checkId,
+    action: `Component mode: skipped ${plural(removed, "issue")} from ${plural(rules, "page-level rule")}`,
+    spoken: "",
+    result: "info",
+  };
+  return { ...result, issues, transcript: [...result.transcript, step] };
+}
+
 /** Checks options and creates outDir without starting a browser; runAudit calls it first. Returns the checks in run order. */
 export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[]> {
   let url: URL | undefined;
@@ -87,6 +121,8 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[
   if (url === undefined || !["http:", "https:", "file:"].includes(url.protocol)) {
     throw new Error("runAudit: url must be an absolute http:, https: or file: URL.");
   }
+  // Throws for Storybook docs pages.
+  resolveStorybookUrl(opts.url);
   if (typeof opts.outDir !== "string" || !path.isAbsolute(opts.outDir)) throw new Error("runAudit: outDir must be an absolute path.");
   if (opts.historyDir !== undefined && (typeof opts.historyDir !== "string" || !path.isAbsolute(opts.historyDir))) {
     throw new Error("runAudit: historyDir must be an absolute path.");
@@ -105,6 +141,20 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[
   if (opts.submitForms !== undefined && typeof opts.submitForms !== "boolean") {
     throw new Error("runAudit: submitForms must be true or false.");
   }
+  if (opts.component !== undefined && typeof opts.component !== "boolean") {
+    throw new Error("runAudit: component must be true or false.");
+  }
+  const triggers: unknown = opts.dialogTriggers;
+  if (
+    triggers !== undefined &&
+    (!Array.isArray(triggers) ||
+      triggers.length > MAX_DIALOG_TRIGGERS ||
+      !triggers.every((t) => typeof t === "string" && t.trim() !== "" && t.length <= MAX_SELECTOR))
+  ) {
+    throw new Error(
+      `runAudit: dialogTriggers must be a list of at most ${MAX_DIALOG_TRIGGERS} non-empty CSS selectors of up to ${MAX_SELECTOR} characters.`,
+    );
+  }
   // Fail on an unwritable outDir before the browser and screen reader start.
   try {
     await mkdir(opts.outDir, { recursive: true });
@@ -119,6 +169,11 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
   const checks = await validateAuditOptions(opts);
   const { outDir, historyDir } = opts;
   const notes: string[] = [];
+  const storybook = resolveStorybookUrl(opts.url);
+  const component = opts.component ?? storybook !== null;
+  if (storybook !== null) {
+    notes.push(`Storybook story "${storybook.storyId}": tested its iframe page ${component ? "in component mode" : "as a full page"}.`);
+  }
   const emit: NonNullable<AuditOptions["onProgress"]> = (event) => {
     try {
       const out = opts.onProgress?.(event) as unknown;
@@ -132,7 +187,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
   let completed: { meta: Session["meta"]; results: CheckResult[] } | undefined;
   const pending = withSession(
     {
-      url: opts.url,
+      url: storybook?.url ?? opts.url,
       driver,
       ...(opts.scope !== undefined && { scope: opts.scope }),
       ...(opts.storageStatePath !== undefined && { storageStatePath: opts.storageStatePath }),
@@ -148,6 +203,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
         } catch (error) {
           result = { checkId, status: "errored", error: firstLine(error) || `${checkId} check failed.`, transcript: [], issues: [] };
         }
+        if (component) result = withoutPageLevelRules(result);
         results.push(result);
         emit({ checkId, phase: "done", status: result.status });
       }
@@ -192,6 +248,11 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
     toolVersion: VERSION,
     url: meta.url,
     ...(meta.scope !== undefined && { scope: meta.scope }),
+    ...(storybook !== null && { storyId: storybook.storyId }),
+    ...(storybook?.variant !== undefined && {
+      storyVariant: createHash("sha256").update(storybook.variant).digest("hex").slice(0, 12),
+    }),
+    ...(component && { component: true }),
     checks,
     screenReader: meta.screenReader,
     browser: meta.browser,

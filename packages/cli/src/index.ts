@@ -7,6 +7,7 @@ import {
   NvdaDriver,
   VERSION,
   redactUrl,
+  resolveStorybookUrl,
   runAudit,
   validateAuditOptions,
   type AuditOptions,
@@ -46,6 +47,11 @@ Options:
   --max-stops <n>         Tab order check stop limit (positive integer).
   --submit-forms          Press each form's submit button to test error handling.
                           Requests other than GET are blocked, but use only on test environments.
+  --component             Test an isolated component: skip page-level rules (no h1, no main
+                          landmark, bypass blocks…). On by default for Storybook story URLs.
+  --page                  Treat a Storybook story as a full page.
+  --dialog-trigger <css>  A control that opens a dialog but has no aria-haspopup/aria-controls
+                          (repeatable, max 5).
   -h, --help              Show this help.
   --version               Show the version.
 
@@ -72,6 +78,9 @@ const OPTIONS = {
   "no-screenshots": { type: "boolean" },
   "max-stops": { type: "string" },
   "submit-forms": { type: "boolean" },
+  component: { type: "boolean" },
+  page: { type: "boolean" },
+  "dialog-trigger": { type: "string", multiple: true },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const satisfies ParseArgsConfig["options"];
@@ -105,9 +114,10 @@ function parseChecks(value: string): CheckId[] {
 
 function toAuditOptions(v: CliValues, cwd: string): AuditOptions {
   for (const [name, value] of Object.entries(v)) {
-    if (value === "") throw new UsageError(`--${name} must not be empty.`);
+    if (value === "" || (Array.isArray(value) && value.includes(""))) throw new UsageError(`--${name} must not be empty.`);
   }
   if (v.url === undefined) throw new UsageError("--url is required.");
+  if (v.component === true && v.page === true) throw new UsageError("--component and --page cannot be used together.");
   const opts: AuditOptions = { url: v.url, outDir: path.resolve(cwd, v.out ?? DEFAULT_OUT) };
   if (v.scope !== undefined) opts.scope = v.scope;
   if (v["storage-state"] !== undefined) opts.storageStatePath = path.resolve(cwd, v["storage-state"]);
@@ -118,6 +128,9 @@ function toAuditOptions(v: CliValues, cwd: string): AuditOptions {
   if (v["no-screenshots"] === true) opts.screenshots = false;
   if (v["max-stops"] !== undefined) opts.tabOrder = { maxStops: parseInteger("--max-stops", v["max-stops"]) };
   if (v["submit-forms"] === true) opts.submitForms = true;
+  if (v.component === true) opts.component = true;
+  if (v.page === true) opts.component = false;
+  if (v["dialog-trigger"] !== undefined) opts.dialogTriggers = v["dialog-trigger"];
   return opts;
 }
 
@@ -156,8 +169,10 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
     return 0;
   }
   let opts: AuditOptions;
+  let storybook: ReturnType<typeof resolveStorybookUrl>;
   try {
     opts = toAuditOptions(values, d.cwd);
+    storybook = resolveStorybookUrl(opts.url);
   } catch (error) {
     return usageError(error);
   }
@@ -181,6 +196,13 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
   }
 
   let result: AuditResult;
+  if (storybook !== null) {
+    d.stderr(
+      opts.component === false
+        ? "Storybook story detected: testing the story's iframe page as a full page."
+        : "Storybook story detected: testing the story's iframe page in component mode.",
+    );
+  }
   try {
     result = await d.runAudit(
       {

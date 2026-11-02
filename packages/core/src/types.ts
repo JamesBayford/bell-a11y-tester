@@ -88,6 +88,12 @@ export interface RunMeta {
   toolVersion: string;
   url: string;
   scope?: string;
+  /** Storybook story tested through its iframe page. */
+  storyId?: string;
+  /** Hash of the story URL's args and globals; the raw values are never stored. */
+  storyVariant?: string;
+  /** Page-level rules were not reported. */
+  component?: boolean;
   checks: readonly CheckId[];
   screenReader: { name: "NVDA" | "VoiceOver"; version: string };
   browser: { name: string; version: string };

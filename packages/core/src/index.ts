@@ -23,6 +23,7 @@ export * from "./report/screenshots.js";
 export * from "./rules/rules.js";
 export * from "./runner/audit.js";
 export * from "./runner/session.js";
+export * from "./runner/storybook.js";
 export * from "./speech/matchExpectation.js";
 export * from "./speech/nvdaVocab.en.js";
 export * from "./speech/parseNvda.js";

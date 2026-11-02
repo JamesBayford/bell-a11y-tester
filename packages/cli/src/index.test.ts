@@ -131,6 +131,33 @@ describe("main: usage errors", () => {
     expect(t.runAudit).not.toHaveBeenCalled();
   });
 
+  it.each(["--component=true", "--page=yes"])("returns 2 for %j because the flag takes no value", async (flag) => {
+    const t = setup();
+    expect(await main(["--url", "https://example.com/", flag], t.deps)).toBe(2);
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
+  it("returns 2 when --component and --page are both given", async () => {
+    const t = setup();
+    expect(await main(["--url", "https://example.com/", "--component", "--page"], t.deps)).toBe(2);
+    expect(t.err[0]).toBe("Error: --component and --page cannot be used together.");
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
+  it("returns 2 for a Storybook docs URL with the docs message", async () => {
+    const t = setup();
+    expect(await main(["--url", "https://sb.example.com/?path=/docs/button--docs"], t.deps)).toBe(2);
+    expect(t.err[0]).toBe("Error: Storybook docs pages are not supported; open the story itself (path=/story/...).");
+    expect(t.createDriver).not.toHaveBeenCalled();
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
+  it("returns 2 for an empty --dialog-trigger", async () => {
+    const t = setup();
+    expect(await main(["--url", "https://example.com/", "--dialog-trigger", "#open", "--dialog-trigger="], t.deps)).toBe(2);
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
   it("returns 2 on a non-Windows platform without creating a driver", async () => {
     const t = setup(undefined, { platform: "linux" });
     expect(await main(["--url", "https://example.com/"], t.deps)).toBe(2);
@@ -200,6 +227,46 @@ describe("main: options mapping", () => {
       tester: "Ana",
       authProfile: "staff",
     });
+  });
+
+  it("maps --component, --page and repeated --dialog-trigger and documents them", async () => {
+    const none = setup();
+    await main(["--url", "https://example.com/"], none.deps);
+    expect(none.optsPassed()?.component).toBeUndefined();
+    expect(none.optsPassed()?.dialogTriggers).toBeUndefined();
+
+    const component = setup();
+    await main(["--url", "https://example.com/", "--component"], component.deps);
+    expect(component.optsPassed()?.component).toBe(true);
+
+    const page = setup();
+    await main(["--url", "https://example.com/", "--page"], page.deps);
+    expect(page.optsPassed()?.component).toBe(false);
+
+    const triggers = setup();
+    await main(["--url", "https://example.com/", "--dialog-trigger", "#open", "--dialog-trigger=.help > button"], triggers.deps);
+    expect(triggers.optsPassed()?.dialogTriggers).toEqual(["#open", ".help > button"]);
+
+    const help = setup();
+    await main(["--help"], help.deps);
+    const text = help.out.join("\n");
+    expect(text).toContain("--component             Test an isolated component: skip page-level rules");
+    expect(text).toContain("On by default for Storybook story URLs.");
+    expect(text).toContain("--page                  Treat a Storybook story as a full page.");
+    expect(text).toContain("--dialog-trigger <css>  A control that opens a dialog but has no aria-haspopup/aria-controls");
+    expect(text).toContain("(repeatable, max 5).");
+  });
+
+  it("passes a Storybook manager URL unchanged and announces component mode on stderr", async () => {
+    const url = "https://sb.example.com/?path=/story/button--primary";
+    const t = setup();
+    expect(await main(["--url", url], t.deps)).toBe(0);
+    expect(t.optsPassed()?.url).toBe(url);
+    expect(t.err).toEqual(["Storybook story detected: testing the story's iframe page in component mode."]);
+
+    const page = setup();
+    await main(["--url", url, "--page"], page.deps);
+    expect(page.err).toEqual(["Storybook story detected: testing the story's iframe page as a full page."]);
   });
 
   it("creates exactly one driver and never starts or stops it itself", async () => {
