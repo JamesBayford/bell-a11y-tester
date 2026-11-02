@@ -18,13 +18,18 @@ afterAll(async () => {
   await server.close();
 });
 
-async function run(name: string, scope?: string): Promise<{ result: CheckResult; detail: string }> {
-  const result = await withSession(
+async function run(name: string, scope?: string): Promise<{ result: CheckResult; detail: string; activated: number; forbiddenKeys: number }> {
+  const { result, counts } = await withSession(
     { url: server.url(name), driver: nvdaHarness.driver(), ...(scope !== undefined && { scope }) },
-    (s) => runWidgetsCheck(s),
+    async (s) => {
+      const result = await runWidgetsCheck(s);
+      // Fixture test hooks; 0 on pages without them.
+      const counts = await s.page.evaluate(() => [Number(sessionStorage.getItem("activated") ?? 0), Number(sessionStorage.getItem("forbidden-keys") ?? 0)]);
+      return { result, counts };
+    },
   );
   const detail = JSON.stringify({ error: result.error, spoken: result.transcript.map((s) => `${s.result}: ${s.action}: ${s.spoken}`) });
-  return { result, detail };
+  return { result, detail, activated: counts[0] ?? -1, forbiddenKeys: counts[1] ?? -1 };
 }
 
 const bySelector = (result: CheckResult) =>
@@ -75,5 +80,32 @@ describe("runWidgetsCheck dialogs with NVDA", { timeout: nvdaTestTimeout({ focus
       ["dialog-no-name", "#banner"],
       ["dialog-no-name", "#open-join"],
     ]);
+  });
+});
+
+// Bad page: 4 candidates need waitForFocus; one restore per candidate, one mid-probe reload and the final reload.
+describe("runWidgetsCheck menus and comboboxes with NVDA", { timeout: nvdaTestTimeout({ focusCalls: 7, waitForFocusCalls: 4, workMs: 150_000 }) }, () => {
+  it("good page: no menu or combobox issues", async () => {
+    const { result, detail, activated, forbiddenKeys } = await run("menus-good.html");
+    expect(result.status, detail).toBe("completed");
+    expect(bySelector(result), detail).toEqual([]);
+    expect(result.transcript.filter((s) => s.result === "fail"), detail).toEqual([]);
+    expect(result.transcript.some((s) => /probe stopped/.test(s.action)), detail).toBe(false);
+    expect(activated, detail).toBe(0);
+    expect(forbiddenKeys, detail).toBe(0);
+  });
+
+  it("bad page: the exact rule ids per element", async () => {
+    const { result, detail, activated, forbiddenKeys } = await run("menus-bad.html");
+    expect(result.status, detail).toBe("completed");
+    expect(result.transcript.some((s) => /probe stopped/.test(s.action)), detail).toBe(false);
+    // #sort: its div items are not focusable, so this stays a 2.1.1 fail rather than menu-arrow-keys.
+    expect(bySelector(result), detail).toEqual([
+      ["combobox-option-not-announced", "#dest"],
+      ["menu-not-keyboard-operable", "#share"],
+      ["menu-not-keyboard-operable", "#sort"],
+    ]);
+    expect(activated, detail).toBe(0);
+    expect(forbiddenKeys, detail).toBe(0);
   });
 });

@@ -1,3 +1,5 @@
+import type { Page } from "playwright";
+import { buildExpectations } from "../ax/buildExpectations.js";
 import { removeFocusSentinel } from "../runner/focusControl.js";
 import type { InteractionGuardState } from "../runner/interactionGuard.js";
 import { restorePage } from "../runner/restorePage.js";
@@ -7,6 +9,8 @@ import { redactText } from "../util/redactText.js";
 
 // Lets click handlers and transitions finish before the after snapshot.
 export const SETTLE_MS = 300;
+const POLL_MS = 1000;
+const POLL_INTERVAL_MS = 100;
 const MAX_NAME = 120;
 export const SIDE_EFFECT_NAME =
   /\b(delete|remove|buy|purchase|pay|checkout|submit|send|sign out|log ?out|unsubscribe|deactivate|cancel (?:my )?(?:subscription|order|plan|account|booking)|close (?:my )?account|déconnexion|supprimer|acheter|payer|se désabonner|désabonner|résilier|désactiver)\b/i;
@@ -39,16 +43,27 @@ export function safe(text: string): string {
   return t.length > MAX_NAME ? `${t.slice(0, MAX_NAME - 1)}…` : t;
 }
 
-// probe returns true when it left focus off the control; then, or after a blocked navigation, the page is restored.
-export async function guardedProbe(ctx: Ctx, element: ElementRef, blockedAction: string, probe: () => Promise<boolean>): Promise<void> {
+// Settles, then re-reads every POLL_INTERVAL_MS until done or POLL_MS after the key press.
+export async function poll<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
+  const until = Date.now() + POLL_MS;
+  await sleep(SETTLE_MS);
+  let value = await read();
+  while (!done(value) && Date.now() < until) {
+    await sleep(POLL_INTERVAL_MS);
+    value = await read();
+  }
+  return value;
+}
+
+/** Accessible name of one element; undefined when it could not be read. */
+export async function axName(page: Page, selector: string): Promise<string | undefined> {
+  const entries = await buildExpectations(page, { scope: selector }).catch(() => []);
+  return entries.find((e) => e.selector === selector)?.name;
+}
+
+/** Reloads the original page with navigation briefly allowed; callers re-run guard.retarget() if they keep probing. */
+export async function restoreOriginal(ctx: Ctx): Promise<void> {
   const { guard, session } = ctx;
-  guard.navigationBlocked = false;
-  await guard.retarget();
-  const focusLeft = await probe();
-  const blocked = guard.navigationBlocked;
-  if (blocked) ctx.push({ action: blockedAction, spoken: "", element, result: "info" });
-  if (!focusLeft && !blocked) return;
-  // Later probes must not run under an open modal or a page left mid-navigation.
   await removeFocusSentinel(session.page);
   guard.allowNavigation = true;
   try {
@@ -56,4 +71,17 @@ export async function guardedProbe(ctx: Ctx, element: ElementRef, blockedAction:
   } finally {
     guard.allowNavigation = false;
   }
+}
+
+// probe returns true when it left focus off the control; then, or after a blocked navigation, the page is restored.
+export async function guardedProbe(ctx: Ctx, element: ElementRef, blockedAction: string, probe: () => Promise<boolean>): Promise<void> {
+  const { guard } = ctx;
+  guard.navigationBlocked = false;
+  await guard.retarget();
+  const focusLeft = await probe();
+  const blocked = guard.navigationBlocked;
+  if (blocked) ctx.push({ action: blockedAction, spoken: "", element, result: "info" });
+  if (!focusLeft && !blocked) return;
+  // Later probes must not run under an open modal or a page left mid-navigation.
+  await restoreOriginal(ctx);
 }

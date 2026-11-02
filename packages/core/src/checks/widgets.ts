@@ -11,6 +11,14 @@ import type { CheckResult, ElementRef, Issue, TranscriptStep } from "../types.js
 import { elementRef, makeIssue } from "./issue.js";
 import { checkOpenDialogs, DIALOG_TRIGGER_SOURCE, findDialogs, MAX_DIALOG_TRIGGERS, probeDialogs } from "./widgetsDialogs.js";
 import {
+  findMenusAndComboboxes,
+  MAX_COMBOBOXES,
+  MAX_MENUS,
+  MENU_TRIGGER_SOURCE,
+  probeComboboxes,
+  probeMenus,
+} from "./widgetsMenus.js";
+import {
   type Ctx,
   firstLine,
   type Found,
@@ -55,6 +63,7 @@ const FIND_FN = `function (scopeSel) {
   var uniqueSelector = (${uniqueSelectorSource});
   var snippet = (${snippetSource});
   var isDialogTrigger = (${DIALOG_TRIGGER_SOURCE});
+  var isMenuTrigger = (${MENU_TRIGGER_SOURCE});
   var root = scopeSel === null ? document.documentElement : document.querySelector(scopeSel);
   if (root === null) return { disclosures: [], tablists: [] };
   function all(sel) {
@@ -85,7 +94,7 @@ const FIND_FN = `function (scopeSel) {
       : el.localName === "a" && el.hasAttribute("href") ? "link" : "";
     var effective = r || implicit;
     if (effective !== "button" && effective !== "link") return null;
-    if (isDialogTrigger(el)) return null;
+    if (isDialogTrigger(el) || isMenuTrigger(el)) return null;
     // Menu buttons and listbox triggers belong to the menu and combobox probes.
     if (/^(?:menu|listbox|true)$/i.test((el.getAttribute("aria-haspopup") || "").trim())) return null;
     if (el.hasAttribute("aria-expanded")) return "aria";
@@ -401,9 +410,11 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
     tablists: TabList[];
   };
   const dialogs = await findDialogs(page, scope ?? null);
+  const { menus, comboboxes } = await findMenusAndComboboxes(page, scope ?? null);
   const { disclosures, tablists } = found;
-  if (disclosures.length === 0 && tablists.length === 0 && dialogs.open.length === 0 && dialogs.triggers.length === 0) {
-    push({ action: "No disclosures, tabs or dialogs found", spoken: "", result: "info" });
+  const probes = disclosures.length + tablists.length + dialogs.triggers.length + menus.length + comboboxes.length;
+  if (probes === 0 && dialogs.open.length === 0) {
+    push({ action: "No disclosures, tabs, dialogs, menus or comboboxes found", spoken: "", result: "info" });
     return [];
   }
   const bySelector = new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
@@ -414,7 +425,7 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
   };
   const name = (f: Found) => safe(bySelector.get(f.selector)?.name.trim() || f.label) || "unnamed";
   checkOpenDialogs({ push, issues, ref }, dialogs.open);
-  if (disclosures.length === 0 && tablists.length === 0 && dialogs.triggers.length === 0) return issues;
+  if (probes === 0) return issues;
   if (disclosures.length > MAX_DISCLOSURES) {
     push({ action: `Checked the first ${MAX_DISCLOSURES} of ${disclosures.length} disclosures`, spoken: "", result: "info" });
   }
@@ -423,6 +434,12 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
   }
   if (dialogs.triggers.length > MAX_DIALOG_TRIGGERS) {
     push({ action: `Checked the first ${MAX_DIALOG_TRIGGERS} of ${dialogs.triggers.length} dialog triggers`, spoken: "", result: "info" });
+  }
+  if (menus.length > MAX_MENUS) {
+    push({ action: `Checked the first ${MAX_MENUS} of ${menus.length} menus`, spoken: "", result: "info" });
+  }
+  if (comboboxes.length > MAX_COMBOBOXES) {
+    push({ action: `Checked the first ${MAX_COMBOBOXES} of ${comboboxes.length} comboboxes`, spoken: "", result: "info" });
   }
 
   const original = page.url();
@@ -434,6 +451,8 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
         for (const d of disclosures.slice(0, MAX_DISCLOSURES)) await probeDisclosure(ctx, d);
         for (const l of tablists.slice(0, MAX_TABLISTS)) await probeTablist(ctx, l);
         await probeDialogs(ctx, dialogs.triggers.slice(0, MAX_DIALOG_TRIGGERS));
+        await probeMenus(ctx, menus.slice(0, MAX_MENUS));
+        await probeComboboxes(ctx, comboboxes.slice(0, MAX_COMBOBOXES));
       } finally {
         await removeFocusSentinel(page);
         guard.allowNavigation = true;
@@ -448,7 +467,7 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
   return issues;
 }
 
-/** Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5) and opens dialogs (max 5) through NVDA, then reloads the page. */
+/** Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5), opens dialogs, menus and comboboxes (max 5 each), then reloads the page. */
 export async function runWidgetsCheck(session: Session): Promise<CheckResult> {
   const transcript: TranscriptStep[] = [];
   try {

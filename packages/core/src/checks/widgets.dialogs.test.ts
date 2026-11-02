@@ -245,8 +245,8 @@ describe("runWidgetsCheck: dialogs", { timeout: 60_000 }, () => {
       ["dialog-no-name", "#open-join"],
     ]);
     expect(server.requests.filter((r) => r.method === "POST").map((r) => r.path)).toEqual(["/save"]);
-    // withSession's own call plus the final reload.
-    expect(driver.focusCalls).toBe(2);
+    // withSession's own call, the restore after the error, and the final reload.
+    expect(driver.focusCalls).toBe(3);
   });
 
   it("a close-like label that is not just close is never pressed", async () => {

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Menus good fixture</title>
+  <style>
+    [role="menu"], [role="listbox"] { margin: 0; padding: 0.25rem; list-style: none; border: 1px solid #333; background: #fff; width: 14rem; }
+    [role="option"].current { outline: 2px solid #00549a; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>My account</h1>
+    <!-- APG menu button: Enter, Space or Down Arrow open it and focus the first item; arrows move; Escape closes and returns focus. -->
+    <button type="button" id="actions" aria-haspopup="menu" aria-expanded="false" aria-controls="actions-menu">Account actions</button>
+    <div id="actions-menu" role="menu" aria-labelledby="actions" hidden>
+      <button type="button" role="menuitem" tabindex="-1">View profile</button>
+      <button type="button" role="menuitem" tabindex="-1">Edit settings</button>
+      <button type="button" role="menuitem" tabindex="-1">Print summary</button>
+    </div>
+
+    <!-- APG editable combobox with list autocomplete: Down Arrow opens the list and sets aria-activedescendant. -->
+    <label id="city-label" for="city">City</label>
+    <input id="city" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="city-list" autocomplete="off">
+    <ul id="city-list" role="listbox" aria-labelledby="city-label" hidden>
+      <li id="city-1" role="option">Halifax</li>
+      <li id="city-2" role="option">Ottawa</li>
+      <li id="city-3" role="option">Toronto</li>
+    </ul>
+
+    <!-- APG select-only combobox. -->
+    <div id="plan-label">Plan</div>
+    <div id="plan" role="combobox" tabindex="0" aria-labelledby="plan-label" aria-haspopup="listbox" aria-expanded="false" aria-controls="plan-list">Basic</div>
+    <div id="plan-list" role="listbox" aria-labelledby="plan-label" hidden>
+      <div id="plan-1" role="option" aria-selected="true">Basic</div>
+      <div id="plan-2" role="option" aria-selected="false">Plus</div>
+      <div id="plan-3" role="option" aria-selected="false">Premium</div>
+    </div>
+  </main>
+  <script>
+    // Test hooks, kept across reloads: item/option activations and Enter/Space on an item or option.
+    const bump = (key) => sessionStorage.setItem(key, String(Number(sessionStorage.getItem(key) || 0) + 1));
+    const isItem = (el) => el !== null && /^(?:menuitem|menuitemcheckbox|menuitemradio|option)$/.test(el.getAttribute("role") || "");
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const t = e.target instanceof Element ? e.target : null;
+      const d = t === null ? null : document.getElementById(t.getAttribute("aria-activedescendant") || "");
+      if (isItem(t) || isItem(d)) bump("forbidden-keys");
+    }, true);
+    document.addEventListener("click", (e) => {
+      const item = e.target instanceof Element ? e.target.closest('[role^="menuitem"], [role="option"]') : null;
+      if (item !== null) {
+        bump("activated");
+        item.dataset.chosen = "true";
+      }
+    }, true);
+
+    const byId = (id) => document.getElementById(id);
+    const button = byId("actions");
+    const menu = byId("actions-menu");
+    const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    const openMenu = (index) => {
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      items()[index].focus();
+    };
+    const closeMenu = () => {
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      button.focus();
+    };
+    button.addEventListener("click", () => (menu.hidden ? openMenu(0) : closeMenu()));
+    button.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      openMenu(e.key === "ArrowDown" ? 0 : items().length - 1);
+    });
+    menu.addEventListener("keydown", (e) => {
+      const list = items();
+      const i = list.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        list[(i + 1) % list.length].focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        list[(i - 1 + list.length) % list.length].focus();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu();
+      } else if (e.key === "Tab") {
+        menu.hidden = true;
+        button.setAttribute("aria-expanded", "false");
+      }
+    });
+    items().forEach((item) => item.addEventListener("click", closeMenu));
+
+    const combobox = (box, list, selectOnly) => {
+      const options = () => Array.from(list.querySelectorAll('[role="option"]'));
+      let index = -1;
+      const highlight = (i) => {
+        list.hidden = false;
+        box.setAttribute("aria-expanded", "true");
+        index = i;
+        options().forEach((o, k) => {
+          o.classList.toggle("current", k === i);
+          if (selectOnly) o.setAttribute("aria-selected", String(k === i));
+        });
+        box.setAttribute("aria-activedescendant", options()[i].id);
+      };
+      const close = () => {
+        list.hidden = true;
+        box.setAttribute("aria-expanded", "false");
+        box.removeAttribute("aria-activedescendant");
+        index = -1;
+      };
+      box.addEventListener("keydown", (e) => {
+        const n = options().length;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const start = selectOnly ? Math.max(0, options().findIndex((o) => o.getAttribute("aria-selected") === "true")) : 0;
+          if (list.hidden) highlight(e.key === "ArrowUp" && !selectOnly ? n - 1 : start);
+          else highlight((index + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+        } else if (e.key === "Escape" && !list.hidden) {
+          e.preventDefault();
+          close();
+        } else if ((e.key === "Enter" || (selectOnly && e.key === " ")) && index >= 0) {
+          // Committing a value: the probe must never get here.
+          e.preventDefault();
+          bump("activated");
+          if (selectOnly) box.textContent = options()[index].textContent;
+          else box.value = options()[index].textContent;
+          close();
+        }
+      });
+      box.addEventListener("blur", close);
+    };
+    combobox(byId("city"), byId("city-list"), false);
+    combobox(byId("plan"), byId("plan-list"), true);
+  </script>
+</body>
+</html>

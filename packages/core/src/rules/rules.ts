@@ -429,6 +429,15 @@ export const RULES: readonly RuleDef[] = [
     fix: "Ensure the menu opens with Enter/Space and its items can be reached and activated with the keyboard.",
   },
   {
+    id: "menu-arrow-keys",
+    checkId: "widgets",
+    title: "Menu items cannot be reached with arrow keys",
+    outcome: "advisory",
+    severity: "moderate",
+    wcag: [],
+    fix: "Move focus (or aria-activedescendant) to the first item on Down Arrow and between items with Up/Down Arrow per the ARIA menu pattern.",
+  },
+  {
     id: "combobox-option-not-announced",
     checkId: "widgets",
     title: "Combobox option is not announced",

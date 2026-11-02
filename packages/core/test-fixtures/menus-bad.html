@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Menus bad fixture</title>
+  <style>
+    [role="menu"], [role="listbox"] { margin: 0; padding: 0.25rem; list-style: none; border: 1px solid #333; background: #fff; width: 14rem; }
+    [role="option"].current { background: #00549a; color: #fff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Products</h1>
+    <!-- Opens on mousedown only, so Enter, Space and Down Arrow do nothing. -->
+    <button type="button" id="share" aria-haspopup="menu" aria-expanded="false" aria-controls="share-menu">Share</button>
+    <div id="share-menu" role="menu" aria-label="Share" hidden>
+      <button type="button" role="menuitem" tabindex="-1">Copy link</button>
+      <button type="button" role="menuitem" tabindex="-1">Email</button>
+    </div>
+
+    <!-- Opens on click (so on Enter), but the items cannot be focused and arrows do nothing; no Escape either. -->
+    <button type="button" id="sort" aria-haspopup="menu" aria-expanded="false" aria-controls="sort-menu">Sort by</button>
+    <div id="sort-menu" role="menu" aria-label="Sort by" hidden>
+      <div role="menuitem">Price</div>
+      <div role="menuitem">Rating</div>
+    </div>
+
+    <!-- Down Arrow opens the list but the highlight is a CSS class only: no aria-activedescendant or focus. -->
+    <label for="store">Store</label>
+    <input id="store" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="store-list" autocomplete="off">
+    <ul id="store-list" role="listbox" aria-label="Stores" hidden>
+      <li role="option">Downtown</li>
+      <li role="option">Airport</li>
+    </ul>
+
+    <!-- aria-activedescendant points at options whose only text is aria-hidden, so the option has no accessible name. -->
+    <label for="dest">Destination</label>
+    <input id="dest" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="dest-list" autocomplete="off">
+    <ul id="dest-list" role="listbox" aria-label="Destinations" hidden>
+      <li id="dest-1" role="option"><span aria-hidden="true">Calgary</span></li>
+      <li id="dest-2" role="option"><span aria-hidden="true">Regina</span></li>
+    </ul>
+  </main>
+  <script>
+    // Test hooks, kept across reloads: item/option activations and Enter/Space on an item or option.
+    const bump = (key) => sessionStorage.setItem(key, String(Number(sessionStorage.getItem(key) || 0) + 1));
+    const isItem = (el) => el !== null && /^(?:menuitem|menuitemcheckbox|menuitemradio|option)$/.test(el.getAttribute("role") || "");
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const t = e.target instanceof Element ? e.target : null;
+      const d = t === null ? null : document.getElementById(t.getAttribute("aria-activedescendant") || "");
+      if (isItem(t) || isItem(d)) bump("forbidden-keys");
+    }, true);
+    document.addEventListener("click", (e) => {
+      const item = e.target instanceof Element ? e.target.closest('[role^="menuitem"], [role="option"]') : null;
+      if (item !== null) {
+        bump("activated");
+        item.dataset.chosen = "true";
+      }
+    }, true);
+
+    const byId = (id) => document.getElementById(id);
+    const toggle = (button, menu) => {
+      menu.hidden = !menu.hidden;
+      button.setAttribute("aria-expanded", String(!menu.hidden));
+    };
+    byId("share").addEventListener("mousedown", () => toggle(byId("share"), byId("share-menu")));
+    byId("sort").addEventListener("click", () => toggle(byId("sort"), byId("sort-menu")));
+
+    const combobox = (box, list, announce) => {
+      const options = () => Array.from(list.querySelectorAll('[role="option"]'));
+      let index = -1;
+      const close = () => {
+        list.hidden = true;
+        box.setAttribute("aria-expanded", "false");
+        box.removeAttribute("aria-activedescendant");
+        options().forEach((o) => o.classList.remove("current"));
+        index = -1;
+      };
+      box.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          list.hidden = false;
+          box.setAttribute("aria-expanded", "true");
+          index = (index + 1) % options().length;
+          options().forEach((o, k) => o.classList.toggle("current", k === index));
+          if (announce) box.setAttribute("aria-activedescendant", options()[index].id);
+        } else if (e.key === "Escape" && !list.hidden) {
+          e.preventDefault();
+          close();
+        } else if (e.key === "Enter" && index >= 0) {
+          // Committing a value: the probe must never get here.
+          e.preventDefault();
+          bump("activated");
+          box.value = options()[index].textContent;
+          close();
+        }
+      });
+      box.addEventListener("blur", close);
+    };
+    combobox(byId("store"), byId("store-list"), false);
+    combobox(byId("dest"), byId("dest-list"), true);
+  </script>
+</body>
+</html>

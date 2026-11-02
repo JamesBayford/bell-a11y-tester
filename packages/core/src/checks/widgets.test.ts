@@ -164,10 +164,12 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
     expect(driver.presses).toEqual(["Tab", "ArrowRight"]);
   });
 
-  it("no disclosures, tabs or dialogs: one info step, no key presses, no reload", async () => {
+  it("no disclosures, tabs, dialogs, menus or comboboxes: one info step, no key presses, no reload", async () => {
     widgetsPage("plain.html", "<p>Nothing to open.</p><button type=\"button\">Save</button>");
     const { result, driver } = await run("plain.html");
-    expect(result.transcript).toEqual([{ index: 0, checkId: "widgets", action: "No disclosures, tabs or dialogs found", spoken: "", result: "info" }]);
+    expect(result.transcript).toEqual([
+      { index: 0, checkId: "widgets", action: "No disclosures, tabs, dialogs, menus or comboboxes found", spoken: "", result: "info" },
+    ]);
     expect(driver.presses).toEqual([]);
     expect(driver.focusCalls).toBe(1);
   });

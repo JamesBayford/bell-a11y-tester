@@ -1,16 +1,25 @@
 import type { Page } from "playwright";
-import { buildExpectations } from "../ax/buildExpectations.js";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
 import { focusControlViaNvda } from "../runner/focusControl.js";
 import type { ElementRef } from "../types.js";
 import { makeIssue } from "./issue.js";
-import { type Ctx, firstLine, type Found, guardedProbe, OPEN_PAGE, safe, SETTLE_MS, SIDE_EFFECT_NAME, sleep, speech } from "./widgetsShared.js";
+import {
+  axName,
+  type Ctx,
+  firstLine,
+  type Found,
+  guardedProbe,
+  OPEN_PAGE,
+  poll,
+  restoreOriginal,
+  safe,
+  SIDE_EFFECT_NAME,
+  speech,
+} from "./widgetsShared.js";
 
 export const MAX_DIALOG_TRIGGERS = 5;
 const MAX_TAB_PRESSES = 20;
-const POLL_MS = 1000;
-const POLL_INTERVAL_MS = 100;
 // Window-level stash (Symbol.for key) holding the dialogs visible before Enter and the one that opened.
 const STASH_KEY = "bell-a11y-dialog-probe";
 const CLOSE_NAME = /^(?:close|fermer|cancel|annuler|dismiss|×|x|close dialog|fermer la boîte de dialogue|no thanks|non merci)$/i;
@@ -180,23 +189,6 @@ function readState(page: Page, triggerSel: string): Promise<DialogState> {
   );
 }
 
-// Settles, then re-reads every POLL_INTERVAL_MS until done or POLL_MS after the key press.
-async function poll<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
-  const until = Date.now() + POLL_MS;
-  await sleep(SETTLE_MS);
-  let value = await read();
-  while (!done(value) && Date.now() < until) {
-    await sleep(POLL_INTERVAL_MS);
-    value = await read();
-  }
-  return value;
-}
-
-async function dialogName(page: Page, selector: string): Promise<string | undefined> {
-  const entries = await buildExpectations(page, { scope: selector }).catch(() => []);
-  return entries.find((e) => e.selector === selector)?.name;
-}
-
 const focusedOn = (s: DialogState) =>
   s.active === null ? "the page body" : s.active.name === "" ? `a ${s.active.role}` : `${s.active.role} "${safe(s.active.name)}"`;
 
@@ -269,7 +261,7 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
     await ctx.guard.retarget();
     const untilClosed = () => poll(() => readState(page, trigger.selector), (s) => !s.open);
 
-    const title = await dialogName(page, dialog.selector);
+    const title = await axName(page, dialog.selector);
     const label = title ? `dialog "${safe(title)}"` : "the dialog";
     let state = await readState(page, trigger.selector);
     const inside = state.focus === "inside";
@@ -460,5 +452,7 @@ export async function probeDialogs(ctx: Ctx, triggers: Found[]): Promise<void> {
   } catch (error) {
     const reason = firstLine(error);
     ctx.push({ action: reason === "" ? "Dialog probe stopped" : `Dialog probe stopped: ${reason}`, spoken: "", result: "info" });
+    // The menu probe runs next and must not start under an open modal.
+    await restoreOriginal(ctx);
   }
 }
