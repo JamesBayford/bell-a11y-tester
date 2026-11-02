@@ -89,10 +89,10 @@ afterAll(async () => {
 });
 
 describe("runHeadingsCheck", () => {
-  it("good page: only the heading-descriptive review prompt, every heading passes", async () => {
+  it("good page: only the heading and page title review prompts, every heading passes", async () => {
     const { result, driver } = await run(GOOD, scripted(GOOD_SPEECH));
     expect(result.status).toBe("completed");
-    expect(ruleIds(result)).toEqual(["heading-descriptive"]);
+    expect(ruleIds(result)).toEqual(["heading-descriptive", "page-title-descriptive"]);
     expect(driver.calls).toBe(11);
     expect(result.transcript.map((s) => s.result)).toEqual([...Array<string>(GOOD_HEADINGS).fill("pass"), "info", "info"]);
     expect(result.transcript[0]).toMatchObject({
@@ -117,7 +117,7 @@ describe("runHeadingsCheck", () => {
     const speech = [["main landmark", "Phones and plans, heading, level 1"], ...GOOD_SPEECH.slice(1)];
     const { result } = await run(GOOD, scripted(speech));
     expect(result.transcript[0]).toMatchObject({ spoken: "main landmark | Phones and plans, heading, level 1", result: "pass" });
-    expect(ruleIds(result)).toEqual(["heading-descriptive"]);
+    expect(ruleIds(result)).toEqual(["heading-descriptive", "page-title-descriptive"]);
   });
 
   it("bad page: empty, aria-level override, skipped levels, multiple h1", async () => {
@@ -129,6 +129,7 @@ describe("runHeadingsCheck", () => {
       "heading-level-skipped",
       "heading-level-skipped",
       "heading-multiple-h1",
+      "page-title-descriptive",
     ]);
     expect(issuesFor(result, "heading-empty")[0]).toMatchObject({
       outcome: "advisory",
@@ -166,13 +167,13 @@ describe("runHeadingsCheck", () => {
     const { result } = await run(GOOD, scripted(speech));
     expect(result.transcript[1]).toMatchObject({ spoken: "heading, level 2", result: "info" });
     expect(result.transcript[1]?.element).toBeUndefined();
-    expect(ruleIds(result)).toEqual(["heading-descriptive"]);
+    expect(ruleIds(result)).toEqual(["heading-descriptive", "page-title-descriptive"]);
   });
 
   it("heading-not-announced and NVDA level mismatch", async () => {
     const speech = [GOOD_SPEECH[0], GOOD_SPEECH[1], h(4, "iPhone 17"), ...GOOD_SPEECH.slice(4)].map((s) => s ?? []);
     const { result } = await run(GOOD, scripted(speech));
-    expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-level-mismatch", "heading-not-announced"]);
+    expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-level-mismatch", "heading-not-announced", "page-title-descriptive"]);
     expect(issuesFor(result, "heading-not-announced")[0]).toMatchObject({
       outcome: "fail",
       element: { name: "Pixel 10" },
@@ -207,20 +208,46 @@ describe("runHeadingsCheck", () => {
     const file = path.join(tmp, "no-h1.html");
     await writeFile(file, '<!doctype html><html lang="en"><body><h2>Only section</h2></body></html>');
     const { result } = await run(pathToFileURL(file).href, scripted([h(2, "Only section")]));
-    expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-no-h1"]);
+    expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-no-h1", "page-title-descriptive"]);
     expect(issuesFor(result, "heading-no-h1")[0]).toMatchObject({ outcome: "advisory", message: "The page has no level 1 heading." });
     expect(issuesFor(result, "heading-no-h1")[0]?.element).toBeUndefined();
   });
 
-  it("no headings at all: only heading-no-h1, no review prompt", async () => {
+  it("no headings at all: only heading-no-h1 and the page title prompt, no heading review prompt", async () => {
     const file = path.join(tmp, "none.html");
     await writeFile(file, '<!doctype html><html lang="en"><body><p>No headings</p></body></html>');
     const { result, driver } = await run(pathToFileURL(file).href, scripted([]));
-    expect(ruleIds(result)).toEqual(["heading-no-h1"]);
+    expect(ruleIds(result)).toEqual(["heading-no-h1", "page-title-descriptive"]);
     expect(driver.calls).toBe(1);
   });
 
-  it("scope limits expectations and skips page-level h1 rules", async () => {
+  it("page-title-descriptive asks to confirm the redacted, capped title as a page-level prompt", async () => {
+    const file = path.join(tmp, "titled.html");
+    const long = "x".repeat(200);
+    await writeFile(
+      file,
+      `<!doctype html><html lang="en"><head><title>  Plans https://example.test/a?token=secret ${long} </title></head><body><h1>Plans</h1></body></html>`,
+    );
+    const { result } = await run(pathToFileURL(file).href, scripted([h(1, "Plans")]));
+    const [title] = issuesFor(result, "page-title-descriptive");
+    expect(title).toMatchObject({ outcome: "needs-review", severity: "moderate", wcag: ["2.4.2"], transcriptRefs: [] });
+    expect(title?.element).toBeUndefined();
+    expect(title?.expected).toBeUndefined();
+    const quoted = `Plans https://example.test/a ${"x".repeat(120 - "Plans https://example.test/a ".length)}`;
+    expect(title?.message).toBe(`Confirm the page title describes the page: "${quoted}"`);
+    expect(JSON.stringify(result)).not.toContain("secret");
+  });
+
+  it("page-title-descriptive on an untitled page says there is no title", async () => {
+    const file = path.join(tmp, "untitled.html");
+    await writeFile(file, '<!doctype html><html lang="en"><head><title>  </title></head><body><h1>Plans</h1></body></html>');
+    const { result } = await run(pathToFileURL(file).href, scripted([h(1, "Plans")]));
+    expect(issuesFor(result, "page-title-descriptive")).toEqual([
+      expect.objectContaining({ outcome: "needs-review", message: "The page has no title.", expected: "a descriptive <title>" }),
+    ]);
+  });
+
+  it("scope limits expectations and skips page-level h1 and page title rules", async () => {
     const { result } = await run(BAD, scripted([h(3, "Fibe TV tile"), h(5, "Channel lineup")]), "#tile");
     expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-level-mismatch", "heading-level-skipped"]);
     expect(issuesFor(result, "heading-descriptive")[0]?.message).toBe(

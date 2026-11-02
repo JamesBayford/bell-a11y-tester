@@ -55,6 +55,7 @@ describe("runFormsCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocusCal
       ["form-field-no-label", "#custom"],
       ["form-field-no-label", "#no-label"],
       ["form-field-no-label", "#terms"],
+      ["form-field-placeholder-label", "#phone"],
       ["form-required-not-announced", "#postal"],
     ]);
   });

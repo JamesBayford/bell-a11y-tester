@@ -74,6 +74,15 @@ export const RULES: readonly RuleDef[] = [
     wcag: ["2.4.6"],
     fix: "Review each heading and reword any that do not clearly describe the content that follows.",
   },
+  {
+    id: "page-title-descriptive",
+    checkId: "headings",
+    title: "Confirm the page title describes the page",
+    outcome: "needs-review",
+    severity: "moderate",
+    wcag: ["2.4.2"],
+    fix: "Give the page a unique <title> that describes its topic or purpose, e.g. 'Internet plans | Bell'.",
+  },
 
   // landmarks
   {
@@ -225,6 +234,15 @@ export const RULES: readonly RuleDef[] = [
     severity: "critical",
     wcag: ["4.1.2"],
     fix: "Associate a visible <label for> with the field, or use aria-labelledby pointing at visible text.",
+  },
+  {
+    id: "form-field-placeholder-label",
+    checkId: "forms",
+    title: "Field is labelled only by its placeholder",
+    outcome: "advisory",
+    severity: "serious",
+    wcag: ["3.3.2"],
+    fix: "Add a visible <label> (or aria-labelledby to visible text); placeholder text disappears when typing and is not a reliable label.",
   },
   {
     id: "form-required-not-announced",

@@ -21,11 +21,13 @@ import {
   RUN_SCHEMA_VERSION,
   type CheckId,
   type CheckResult,
+  type ElementRef,
   type Issue,
   type RunMeta,
   type RunResult,
   type TranscriptStep,
 } from "../types.js";
+import { redactText } from "../util/redactText.js";
 import { VERSION } from "../version.js";
 import { withSession, type Session } from "./session.js";
 import { resolveStorybookUrl } from "./storybook.js";
@@ -94,6 +96,31 @@ const errorCode = (error: unknown) => {
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function redactName<T extends { element?: ElementRef }>(item: T): T {
+  const element = item.element;
+  return element?.name === undefined ? item : { ...item, element: { ...element, name: redactText(element.name) } };
+}
+
+// Page text and speech can quote URLs with tokens; strip query strings and fragments before anything is saved.
+function redactResult(result: CheckResult): CheckResult {
+  return {
+    ...result,
+    ...(result.error !== undefined && { error: redactText(result.error) }),
+    transcript: result.transcript.map((s) =>
+      redactName({ ...s, spoken: redactText(s.spoken), ...(typeof s.expected === "string" && { expected: redactText(s.expected) }) }),
+    ),
+    issues: result.issues.map((i) =>
+      redactName({
+        ...i,
+        message: redactText(i.message),
+        ...(typeof i.expected === "string" && { expected: redactText(i.expected) }),
+        ...(typeof i.actual === "string" && { actual: redactText(i.actual) }),
+        stepsToReproduce: i.stepsToReproduce.map((step) => redactText(step)),
+      }),
+    ),
+  };
+}
 
 function withoutPageLevelRules(result: CheckResult): CheckResult {
   const issues = result.issues.filter((i) => !COMPONENT_EXCLUDED_RULES.has(i.ruleId));
@@ -203,6 +230,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
         } catch (error) {
           result = { checkId, status: "errored", error: firstLine(error) || `${checkId} check failed.`, transcript: [], issues: [] };
         }
+        result = redactResult(result);
         if (component) result = withoutPageLevelRules(result);
         results.push(result);
         emit({ checkId, phase: "done", status: result.status });

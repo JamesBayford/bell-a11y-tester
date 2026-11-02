@@ -18,10 +18,10 @@ const ruleIds = (result: CheckResult) => result.issues.map((i) => i.ruleId).sort
 
 // The heading walk itself takes ~25s locally.
 describe("runHeadingsCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocusCalls: 1, workMs: 60_000 }) }, () => {
-  it("good page: only the heading-descriptive review prompt", async () => {
+  it("good page: only the heading and page title review prompts", async () => {
     const { result, detail } = await run(GOOD);
     expect(result.status, detail).toBe("completed");
-    expect(ruleIds(result), detail).toEqual(["heading-descriptive"]);
+    expect(ruleIds(result), detail).toEqual(["heading-descriptive", "page-title-descriptive"]);
     expect(result.transcript.filter((s) => s.result === "pass"), detail).toHaveLength(9);
     expect(result.transcript.at(-1)?.spoken, detail).toMatch(/no next heading/);
   });
@@ -36,6 +36,7 @@ describe("runHeadingsCheck with NVDA", { timeout: nvdaTestTimeout({ waitForFocus
       "heading-level-skipped",
       "heading-level-skipped",
       "heading-multiple-h1",
+      "page-title-descriptive",
     ]);
   });
 

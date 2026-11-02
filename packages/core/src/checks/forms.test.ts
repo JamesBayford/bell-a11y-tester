@@ -135,9 +135,18 @@ describe("runFormsCheck", () => {
       ["form-field-no-label", "#custom"],
       ["form-field-no-label", "#no-label"],
       ["form-field-no-label", "#terms"],
+      ["form-field-placeholder-label", "#phone"],
       ["form-required-not-announced", "#postal"],
     ]);
     expect(result.transcript.map((s) => s.result)).toEqual(["pass", "pass", "pass", "fail", "fail", "fail", "info", "info", "info"]);
+    expect(issuesFor(result, "form-field-placeholder-label")[0]).toMatchObject({
+      outcome: "advisory",
+      severity: "serious",
+      wcag: ["3.3.2"],
+      message: 'Field "Phone number" is labelled only by its placeholder.',
+      element: { selector: "#phone", name: "Phone number" },
+      transcriptRefs: [2],
+    });
     expect(issuesFor(result, "form-field-no-label").find((i) => i.element?.selector === "#no-label")).toMatchObject({
       outcome: "fail",
       severity: "critical",
@@ -233,6 +242,47 @@ describe("runFormsCheck", () => {
       { index: 1, checkId: "forms", action: "Submit probe", spoken: "", expected: "Skipped (enable with --submit-forms)", result: "info" },
     ]);
     expect(driver.calls).toBe(0);
+  });
+
+  it("form-field-placeholder-label: not flagged with a label or aria-label, flagged with only a placeholder", async () => {
+    const url = await page(
+      "placeholders.html",
+      '<label for="x">Phone</label><input id="x" placeholder="555-555-5555">' +
+        '<input id="y" aria-label="Postal code" placeholder="A1A 1A1">' +
+        '<input id="z" placeholder="Search plans">',
+    );
+    const speech = [["Phone, edit"], ["Postal code, edit"], ["Search plans, edit"]];
+    const { result } = await run(url, scripted(speech));
+    expect(bySelector(result)).toEqual([["form-field-placeholder-label", "#z"]]);
+    expect(result.transcript.some((s) => s.action.startsWith("Name sources"))).toBe(false);
+  });
+
+  it("skips the placeholder check with an info step when name sources are not available", async () => {
+    const driver = new FakeDriver(scripted(BAD_SPEECH));
+    const result = await withSession({ url: BAD, driver, headless: true }, async (s) => {
+      const ctx = s.page.context();
+      const original = ctx.newCDPSession.bind(ctx);
+      let calls = 0;
+      // The first session is buildExpectations'; the second is the name-source lookup.
+      ctx.newCDPSession = async (p) => {
+        if (++calls === 2) throw new Error("CDP unavailable");
+        return original(p);
+      };
+      try {
+        return await runFormsCheck(s);
+      } finally {
+        ctx.newCDPSession = original;
+      }
+    });
+    expect(result.status).toBe("completed");
+    expect(issuesFor(result, "form-field-placeholder-label")).toEqual([]);
+    expect(result.transcript.at(-2)).toEqual({
+      index: result.transcript.length - 2,
+      checkId: "forms",
+      action: "Name sources not available; placeholder-only labels not checked",
+      spoken: "",
+      result: "info",
+    });
   });
 
   it("ignores button stops in the middle of the walk", async () => {

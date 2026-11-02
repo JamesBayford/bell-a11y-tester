@@ -1,3 +1,4 @@
+import type { CDPSession, Page } from "playwright";
 import { buildExpectations, type ElementExpectation } from "../ax/buildExpectations.js";
 import type { Session } from "../runner/session.js";
 import { matchExpectation, type SpeechExpectation } from "../speech/matchExpectation.js";
@@ -18,6 +19,8 @@ const EXTRA_STEPS = 5;
 const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "spinbutton", "slider"]);
 const LOOKS_REQUIRED = /\*|\b(?:required|requise?s?|obligatoires?)\b/i;
 const SKIPPED = "Skipped (enable with --submit-forms)";
+const NO_NAME_SOURCES = "Name sources not available; placeholder-only labels not checked";
+const PLACEHOLDER_ATTRIBUTES = new Set(["placeholder", "aria-placeholder"]);
 
 interface Match {
   step: number;
@@ -33,6 +36,41 @@ const saysRequired = (phrase: string, e: ElementExpectation) => matchExpectation
 const spokenRole = (e: ElementExpectation) => ARIA_ROLE_TO_NVDA_LABELS[e.role]?.[0] ?? e.role;
 const describeField = (e: ElementExpectation) =>
   `${e.role} ${hasName(e) ? `"${e.name}"` : "with no name"}${isRequired(e) ? ", required" : ""}`;
+
+const hasText = (value: unknown) => typeof value === "string" && value.trim() !== "";
+
+// undefined when Chromium does not say which source produced the name.
+async function nameFromPlaceholder(cdp: CDPSession, rootId: number, selector: string): Promise<boolean | undefined> {
+  const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: rootId, selector });
+  if (nodeId === 0) return undefined;
+  const { node } = await cdp.send("DOM.describeNode", { nodeId });
+  const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { backendNodeId: node.backendNodeId, fetchRelatives: false });
+  const ax = nodes.find((n) => n.backendDOMNodeId === node.backendNodeId);
+  // Chromium marks sources after the one it used as superseded.
+  const used = ax?.name?.sources?.find((s) => !s.superseded && !s.invalid && hasText(s.value?.value));
+  if (used === undefined) return undefined;
+  return used.type === "placeholder" || PLACEHOLDER_ATTRIBUTES.has(used.attribute ?? "");
+}
+
+/** Selector of each named field -> whether its name comes only from placeholder/aria-placeholder (undefined: unknown). */
+async function placeholderNames(page: Page, fields: readonly ElementExpectation[]): Promise<Map<string, boolean | undefined>> {
+  const named = fields.filter(hasName);
+  const out = new Map<string, boolean | undefined>(named.map((e) => [e.selector, undefined]));
+  if (named.length === 0) return out;
+  let cdp: CDPSession | undefined;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+    for (const e of named) {
+      out.set(e.selector, await nameFromPlaceholder(cdp, root.nodeId, e.selector).catch(() => undefined));
+    }
+  } catch {
+    // Leave every field unknown.
+  } finally {
+    await cdp?.detach().catch(() => undefined);
+  }
+  return out;
+}
 
 async function walk(session: Session, transcript: TranscriptStep[]): Promise<Issue[]> {
   const { page, driver, scope } = session;
@@ -55,6 +93,7 @@ async function walk(session: Session, transcript: TranscriptStep[]): Promise<Iss
     `Press F repeatedly from the start of ${where}`,
     ...more,
   ];
+  const placeholderOnly = await placeholderNames(page, fields);
 
   await session.enterScope();
   const matched = new Map<ElementExpectation, Match>();
@@ -85,6 +124,9 @@ async function walk(session: Session, transcript: TranscriptStep[]): Promise<Iss
     transcript.push({ ...step, element: elementRef(field), expected: describeField(field), result: ok ? "pass" : "fail" });
     matched.set(field, { step: step.index, phrase });
   }
+  if ([...placeholderOnly.values()].includes(undefined)) {
+    transcript.push({ index: transcript.length, checkId: "forms", action: NO_NAME_SOURCES, spoken: "", result: "info" });
+  }
 
   const issues: Issue[] = [];
   for (const e of fields) {
@@ -104,6 +146,25 @@ async function walk(session: Session, transcript: TranscriptStep[]): Promise<Iss
             match === undefined
               ? notReached
               : steps(`Listen for a field announced as "${spokenRole(e)}" with no name`, `Inspect the element: ${e.selector}`),
+          transcriptRefs,
+        }),
+      );
+    }
+
+    if (placeholderOnly.get(e.selector) === true) {
+      issues.push(
+        makeIssue("form-field-placeholder-label", {
+          message: `Field "${e.name}" is labelled only by its placeholder.`,
+          element,
+          expected: "a visible label associated with the field",
+          actual: "name from the placeholder only",
+          stepsToReproduce:
+            match === undefined
+              ? notReached
+              : steps(
+                  `Listen for ${describeField(e)}; the name NVDA reads is the placeholder text`,
+                  `Inspect the element: ${e.selector} has no <label>, aria-label or aria-labelledby`,
+                ),
           transcriptRefs,
         }),
       );

@@ -4,11 +4,11 @@ import { isWcag21AA } from "../standards/wcag21.js";
 import { RULES, getRule } from "./rules.js";
 
 describe("RULES registry", () => {
-  it("has 48 rules: 18 fail, 21 advisory, 9 needs-review", () => {
-    expect(RULES).toHaveLength(48);
+  it("has 50 rules: 18 fail, 22 advisory, 10 needs-review", () => {
+    expect(RULES).toHaveLength(50);
     expect(RULES.filter((r) => r.outcome === "fail")).toHaveLength(18);
-    expect(RULES.filter((r) => r.outcome === "advisory")).toHaveLength(21);
-    expect(RULES.filter((r) => r.outcome === "needs-review")).toHaveLength(9);
+    expect(RULES.filter((r) => r.outcome === "advisory")).toHaveLength(22);
+    expect(RULES.filter((r) => r.outcome === "needs-review")).toHaveLength(10);
   });
 
   it("has unique kebab-case ids", () => {

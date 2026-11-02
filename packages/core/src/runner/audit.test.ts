@@ -11,7 +11,42 @@ import { RUN_SCHEMA_VERSION, type CheckId } from "../types.js";
 import { VERSION } from "../version.js";
 import { runAudit, validateAuditOptions, type AuditOptions } from "./audit.js";
 
-const failures = vi.hoisted(() => ({ landmarks: false, writeReport: false }));
+const failures = vi.hoisted(() => ({ landmarks: false, writeReport: false, leakyHeadings: false }));
+
+vi.mock("../checks/headings.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../checks/headings.js")>();
+  const leak = "https://example.test/a?token=secret#frag";
+  const element = { selector: "#leak", html: "<h2></h2>", name: `Go to ${leak}`, role: "heading" };
+  return {
+    ...real,
+    runHeadingsCheck: async (...args: Parameters<typeof real.runHeadingsCheck>): ReturnType<typeof real.runHeadingsCheck> => {
+      if (!failures.leakyHeadings) return real.runHeadingsCheck(...args);
+      return {
+        checkId: "headings",
+        status: "completed",
+        transcript: [
+          { index: 0, checkId: "headings", action: "H (next heading)", spoken: `${leak}, heading`, expected: "https://example.test/b", element, result: "fail" },
+        ],
+        issues: [
+          {
+            ruleId: "heading-empty",
+            checkId: "headings",
+            outcome: "advisory",
+            severity: "moderate",
+            wcag: [],
+            fingerprint: "0123456789abcdef",
+            message: `Heading ${leak} is wrong.`,
+            element,
+            expected: `see ${leak}`,
+            actual: leak,
+            stepsToReproduce: [`Open ${leak}`],
+            transcriptRefs: [0],
+          },
+        ],
+      };
+    },
+  };
+});
 
 vi.mock("../report/html.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../report/html.js")>();
@@ -111,6 +146,7 @@ afterAll(async () => {
 afterEach(() => {
   failures.landmarks = false;
   failures.writeReport = false;
+  failures.leakyHeadings = false;
 });
 
 describe("runAudit validation", () => {
@@ -191,7 +227,7 @@ describe("runAudit validation", () => {
 });
 
 describe("runAudit: Storybook and component mode", { timeout: 60_000 }, () => {
-  const PAGE_LEVEL = ["heading-no-h1", "landmark-no-main", "axe/landmark-one-main"];
+  const PAGE_LEVEL = ["heading-no-h1", "page-title-descriptive", "landmark-no-main", "axe/landmark-one-main"];
   const storyUrl = () => `${pathToFileURL(storyDir).href}/?path=/story/button--primary&token=x`;
   const ruleIds = (results: readonly { issues: readonly { ruleId: string }[] }[]) => results.flatMap((r) => r.issues.map((i) => i.ruleId));
 
@@ -232,7 +268,8 @@ describe("runAudit: Storybook and component mode", { timeout: 60_000 }, () => {
     const { run, notes } = await audit({ url: plain, component: true, checks: ["headings"], screenshots: false });
     expect(run.meta.component).toBe(true);
     expect(ruleIds(run.results)).not.toContain("heading-no-h1");
-    expect(run.results[0]?.transcript.at(-1)?.action).toBe("Component mode: skipped 1 issue from 1 page-level rule");
+    expect(ruleIds(run.results)).not.toContain("page-title-descriptive");
+    expect(run.results[0]?.transcript.at(-1)?.action).toBe("Component mode: skipped 2 issues from 2 page-level rules");
     expect(notes).toEqual([]);
   });
 
@@ -365,6 +402,26 @@ describe("runAudit", { timeout: 60_000 }, () => {
     const { run } = await audit({ url: `${url}?token=x#frag`, checks: ["headings"], screenshots: false });
     expect(run.meta.url).toBe(url);
     expect(run.meta.url).not.toMatch(/[?#]|token|frag/);
+  });
+
+  it("redacts URLs in transcript speech and issue text before saving and reporting", async () => {
+    failures.leakyHeadings = true;
+    const { run, historyPath, reportPath } = await audit({ checks: ["headings"], historyDir: freshDir(), screenshots: false });
+    expect(JSON.stringify(run)).not.toMatch(/secret|token=|#frag/);
+    expect(await readFile(historyPath ?? "", "utf8")).not.toContain("secret");
+    expect(await readFile(reportPath, "utf8")).not.toContain("secret");
+    const [result] = run.results;
+    expect(result?.transcript[0]).toMatchObject({
+      spoken: "https://example.test/a, heading",
+      expected: "https://example.test/b",
+      element: { name: "Go to https://example.test/a" },
+    });
+    expect(result?.issues[0]).toMatchObject({
+      message: "Heading https://example.test/a is wrong.",
+      expected: "see https://example.test/a",
+      actual: "https://example.test/a",
+      stepsToReproduce: ["Open https://example.test/a"],
+    });
   });
 
   it("saves history before writing the report and propagates a report write failure", async () => {

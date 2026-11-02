@@ -3,12 +3,14 @@ import type { Session } from "../runner/session.js";
 import { matchExpectation } from "../speech/matchExpectation.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { CheckResult, Issue, TranscriptStep } from "../types.js";
+import { redactText } from "../util/redactText.js";
 import { elementRef, makeIssue } from "./issue.js";
 
 const ACTION = "H (next heading)";
 const NO_NEXT_HEADING = /^no next heading/;
 const MAX_LISTED = 20;
 const EXTRA_STEPS = 3;
+const MAX_TITLE = 120;
 
 interface Match {
   step: number;
@@ -186,6 +188,21 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
         }),
       );
     }
+
+    const title = redactText((await page.title()).trim()).slice(0, MAX_TITLE);
+    const titleSteps = ["Open the page in Chrome with NVDA running", "Press NVDA+T to hear the page title, or read the browser tab"];
+    issues.push(
+      makeIssue(
+        "page-title-descriptive",
+        title === ""
+          ? { message: "The page has no title.", expected: "a descriptive <title>", stepsToReproduce: titleSteps, transcriptRefs: [] }
+          : {
+              message: `Confirm the page title describes the page: "${title}"`,
+              stepsToReproduce: [...titleSteps, "Check the title identifies this page's topic or purpose"],
+              transcriptRefs: [],
+            },
+      ),
+    );
   }
 
   if (expected.length > 0) {

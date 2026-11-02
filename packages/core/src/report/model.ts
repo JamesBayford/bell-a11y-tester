@@ -144,6 +144,8 @@ const PAGE_LEVEL_RULES: ReadonlySet<string> = new Set([
 // Page-structure rules that make no sense for an isolated component; not reported in component mode.
 export const COMPONENT_EXCLUDED_RULES: ReadonlySet<string> = new Set([
   "heading-no-h1",
+  "heading-multiple-h1",
+  "page-title-descriptive",
   "landmark-no-main",
   "content-outside-landmark",
   "axe/landmark-one-main",
