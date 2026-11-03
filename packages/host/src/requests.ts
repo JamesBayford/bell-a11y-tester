@@ -1,5 +1,12 @@
 import path from "node:path";
-import { CHECK_IDS, resolveStorybookUrl, runFolderName, type AuditOptions, type CheckId } from "@bell-a11y/core";
+import {
+  CHECK_IDS,
+  resolveStorybookUrl,
+  runFolderName,
+  type AuditOptions,
+  type BrowserStorageState,
+  type CheckId,
+} from "@bell-a11y/core";
 
 export interface RunRequest {
   type: "run";
@@ -10,6 +17,7 @@ export interface RunRequest {
   submitForms?: boolean;
   mode?: "auto" | "component" | "page";
   tester?: string;
+  auth?: BrowserStorageState;
 }
 
 export type HostRequest = { type: "ping" } | RunRequest;
@@ -30,6 +38,63 @@ function optionalString(o: Record<string, unknown>, key: string, max: number): s
   return v.trim();
 }
 
+const MAX_COOKIES = 300;
+const MAX_LOCAL_STORAGE_ITEMS = 500;
+const SAME_SITE = new Set(["Strict", "Lax", "None"]);
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isText = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+
+// Error messages never include cookie or storage values.
+function parseAuth(value: unknown, pageUrl: URL): BrowserStorageState {
+  const bad = (what: string) => new RequestError(`"auth" is invalid: ${what}.`);
+  if (pageUrl.protocol !== "http:" && pageUrl.protocol !== "https:") throw bad("logins can only be used on http and https pages");
+  if (!isObject(value) || !Array.isArray(value.cookies) || !Array.isArray(value.origins)) throw bad('expected "cookies" and "origins" lists');
+  if (value.cookies.length > MAX_COOKIES) throw bad(`more than ${MAX_COOKIES} cookies`);
+  const host = pageUrl.hostname.toLowerCase();
+  const cookies = value.cookies.map((c: unknown) => {
+    if (
+      !isObject(c) ||
+      !isText(c.name, 4096) ||
+      CONTROL.test(c.name) ||
+      !isText(c.value, 16_384) ||
+      !isText(c.domain, 253) ||
+      !isText(c.path, 2048) ||
+      !c.path.startsWith("/") ||
+      typeof c.expires !== "number" ||
+      !Number.isFinite(c.expires) ||
+      typeof c.httpOnly !== "boolean" ||
+      typeof c.secure !== "boolean" ||
+      typeof c.sameSite !== "string" ||
+      !SAME_SITE.has(c.sameSite)
+    ) {
+      throw bad("a cookie has missing or wrong fields");
+    }
+    const domain = c.domain.toLowerCase().replace(/^\./, "");
+    if (domain === "" || (host !== domain && !host.endsWith(`.${domain}`))) throw bad("a cookie belongs to a different site");
+    return {
+      name: c.name,
+      value: c.value,
+      domain: c.domain,
+      path: c.path,
+      expires: c.expires,
+      httpOnly: c.httpOnly,
+      secure: c.secure,
+      sameSite: c.sameSite as "Strict" | "Lax" | "None",
+    };
+  });
+  if (value.origins.length > 1) throw bad("local storage for more than one origin");
+  const origins = value.origins.map((o: unknown) => {
+    if (!isObject(o) || o.origin !== pageUrl.origin || !Array.isArray(o.localStorage)) throw bad("local storage must belong to the tested page");
+    if (o.localStorage.length > MAX_LOCAL_STORAGE_ITEMS) throw bad(`more than ${MAX_LOCAL_STORAGE_ITEMS} local storage items`);
+    const localStorage = o.localStorage.map((item: unknown) => {
+      if (!isObject(item) || !isText(item.name, 1024) || !isText(item.value, 512 * 1024)) throw bad("a local storage item has wrong fields");
+      return { name: item.name, value: item.value };
+    });
+    return { origin: pageUrl.origin, localStorage };
+  });
+  return { cookies, origins };
+}
+
 export function parseRequest(message: unknown): HostRequest {
   if (typeof message !== "object" || message === null || Array.isArray(message)) throw new RequestError("Request must be an object.");
   const o = message as Record<string, unknown>;
@@ -40,8 +105,10 @@ export function parseRequest(message: unknown): HostRequest {
   const url = optionalString(o, "url", 4096);
   if (url === undefined) throw new RequestError('"url" is required.');
   let protocol: string;
+  let pageUrl: URL;
   try {
-    protocol = new URL(url).protocol;
+    pageUrl = new URL(url);
+    protocol = pageUrl.protocol;
   } catch {
     throw new RequestError('"url" is not a valid URL.');
   }
@@ -68,6 +135,7 @@ export function parseRequest(message: unknown): HostRequest {
     if (typeof o.mode !== "string" || !MODES.has(o.mode)) throw new RequestError('"mode" must be "auto", "component" or "page".');
     req.mode = o.mode as RunRequest["mode"];
   }
+  if (o.auth !== undefined) req.auth = parseAuth(o.auth, pageUrl);
   return req;
 }
 
@@ -85,5 +153,9 @@ export function toAuditOptions(req: RunRequest, reportsDir: string, now: Date): 
   if (req.submitForms === true) opts.submitForms = true;
   if (req.mode === "component") opts.component = true;
   if (req.mode === "page") opts.component = false;
+  if (req.auth !== undefined) {
+    opts.storageState = req.auth;
+    opts.authProfile = "Login copied from Chrome for this run";
+  }
   return opts;
 }

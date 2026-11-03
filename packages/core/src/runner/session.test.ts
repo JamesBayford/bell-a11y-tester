@@ -225,6 +225,16 @@ describe("withSession navigation", () => {
     expect(authProfile).toBe("bell-qa.profile");
   });
 
+  it("applies an in-memory storageState without a file and rejects using both", async () => {
+    const cookie = { name: "copied", value: "xyz", domain: "127.0.0.1", path: "/", expires: -1, httpOnly: true, secure: false, sameSite: "Lax" as const };
+    const storageState = { cookies: [cookie], origins: [] };
+    const echoed = await withSession(opts({ url: `${base}/cookie`, storageState }), async (s) => s.page.textContent("#cookie"));
+    expect(echoed).toBe("copied=xyz");
+    await expect(
+      withSession(opts({ storageState, storageStatePath: path.join(tmp, "x.json") }), async () => undefined),
+    ).rejects.toThrow(/not both/);
+  });
+
   it("fails on HTTP 404 with a redacted URL", async () => {
     const error = await withSession(opts({ url: `${base}/missing?token=secret#frag` }), async () => undefined).catch(
       (e: unknown) => e,

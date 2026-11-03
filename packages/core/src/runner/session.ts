@@ -19,6 +19,8 @@ export interface SessionOptions {
   scope?: string;
   /** Playwright storageState JSON (saved login). */
   storageStatePath?: string;
+  /** In-memory login (e.g. copied from the tester's browser); never written to disk. Not with storageStatePath. */
+  storageState?: BrowserStorageState;
   driver: ScreenReaderDriver;
   /** Default false: NVDA needs a visible window. */
   headless?: boolean;
@@ -77,6 +79,7 @@ export interface Session {
 }
 
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
+export type BrowserStorageState = StorageState;
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "file:"]);
 const VIEWPORT = { width: 1280, height: 800 };
@@ -572,7 +575,11 @@ export async function emergencyStop(): Promise<void> {
 
 export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => Promise<T>): Promise<T> {
   const url = validateUrl(opts.url);
-  const storageState = opts.storageStatePath === undefined ? undefined : await loadStorageState(opts.storageStatePath);
+  if (opts.storageState !== undefined && opts.storageStatePath !== undefined) {
+    throw new Error("withSession: use storageState or storageStatePath, not both.");
+  }
+  const storageState =
+    opts.storageState ?? (opts.storageStatePath === undefined ? undefined : await loadStorageState(opts.storageStatePath));
   const authProfile =
     opts.storageStatePath === undefined
       ? undefined

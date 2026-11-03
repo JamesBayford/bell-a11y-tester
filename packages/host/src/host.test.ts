@@ -182,3 +182,61 @@ describe("host: run", () => {
     expect(t.host.busy()).toBe(false);
   });
 });
+
+describe("host: copied login", () => {
+  const URL_ = "https://www.bell.ca/MyBell/overview";
+  const cookie = (over: Record<string, unknown> = {}) => ({
+    name: "SESSION",
+    value: "secret-value-123",
+    domain: ".bell.ca",
+    path: "/",
+    expires: -1,
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax",
+    ...over,
+  });
+  const run = (auth: unknown, url = URL_) => ({ type: "run", id: "r1", url, auth });
+
+  it("passes cookies and local storage for the tested site to the audit, labelled, in memory", async () => {
+    const t = setup();
+    const auth = {
+      cookies: [cookie(), cookie({ name: "pref", domain: "www.bell.ca", httpOnly: false })],
+      origins: [{ origin: "https://www.bell.ca", localStorage: [{ name: "token", value: "t" }] }],
+    };
+    await t.host.handle(run(auth));
+    expect(t.opts()?.storageState).toEqual(auth);
+    expect(t.opts()?.storageStatePath).toBeUndefined();
+    expect(t.opts()?.authProfile).toBe("Login copied from Chrome for this run");
+  });
+
+  it.each([
+    ["a cookie for another site", { cookies: [cookie({ domain: ".example.com" })], origins: [] }],
+    ["a cookie for a look-alike domain", { cookies: [cookie({ domain: "ll.ca" })], origins: [] }],
+    ["a cookie missing fields", { cookies: [{ name: "a", value: "b" }], origins: [] }],
+    ["a bad sameSite", { cookies: [cookie({ sameSite: "lax" })], origins: [] }],
+    ["local storage for another origin", { cookies: [], origins: [{ origin: "https://evil.example", localStorage: [] }] }],
+    ["missing lists", { cookies: [] }],
+    ["too many cookies", { cookies: Array.from({ length: 301 }, () => cookie()), origins: [] }],
+  ])("rejects %s without echoing values", async (_, auth) => {
+    const t = setup();
+    await t.host.handle(run(auth));
+    expect(t.sent[0]).toMatchObject({ type: "error", message: expect.stringMatching(/^"auth" is invalid/) });
+    expect(JSON.stringify(t.sent)).not.toContain("secret-value-123");
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
+  it("rejects a login on file pages", async () => {
+    const t = setup();
+    await t.host.handle(run({ cookies: [], origins: [] }, "file:///C:/page.html"));
+    expect(t.sent[0]).toMatchObject({ type: "error" });
+    expect(t.runAudit).not.toHaveBeenCalled();
+  });
+
+  it("never sends the login back in done messages", async () => {
+    const t = setup();
+    await t.host.handle(run({ cookies: [cookie()], origins: [] }));
+    expect(t.sent.at(-1)?.type).toBe("done");
+    expect(JSON.stringify(t.sent)).not.toContain("secret-value-123");
+  });
+});

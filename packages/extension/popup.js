@@ -12,6 +12,48 @@ const LABELS = Object.fromEntries(CHECKS);
 
 const $ = (id) => document.getElementById(id);
 let pageUrl = "";
+let tabId;
+
+const SAME_SITE = { no_restriction: "None", lax: "Lax", strict: "Strict", unspecified: "Lax" };
+
+// Cookies Chrome would send to this page (including parent-domain ones) plus path-specific cookies of this host.
+async function collectLogin(url) {
+  const page = new URL(url);
+  const host = page.hostname.toLowerCase();
+  const matchesHost = (c) => {
+    const d = c.domain.toLowerCase().replace(/^\./, "");
+    return host === d || host.endsWith(`.${d}`);
+  };
+  const found = [...(await chrome.cookies.getAll({ url })), ...(await chrome.cookies.getAll({ domain: host }))];
+  const seen = new Set();
+  const cookies = [];
+  for (const c of found) {
+    const key = `${c.name}\u0000${c.domain}\u0000${c.path}`;
+    if (seen.has(key) || c.partitionKey || !matchesHost(c)) continue;
+    seen.add(key);
+    cookies.push({
+      name: c.name,
+      value: c.value,
+      domain: c.hostOnly ? c.domain.replace(/^\./, "") : c.domain,
+      path: c.path,
+      expires: c.session || c.expirationDate === undefined ? -1 : c.expirationDate,
+      httpOnly: c.httpOnly,
+      secure: c.secure,
+      sameSite: SAME_SITE[c.sameSite] ?? "Lax",
+    });
+  }
+  let localStorage = [];
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => Object.keys(window.localStorage).map((name) => ({ name, value: window.localStorage.getItem(name) ?? "" })),
+    });
+    localStorage = Array.isArray(res?.result) ? res.result : [];
+  } catch {
+    // Pages that block scripts (e.g. Chrome's own pages) simply contribute no local storage.
+  }
+  return { cookies, origins: localStorage.length > 0 ? [{ origin: page.origin, localStorage }] : [] };
+}
 
 function renderChecks(selected) {
   const box = $("checks");
@@ -70,10 +112,12 @@ function render(run) {
 async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   pageUrl = tab?.url ?? "";
+  tabId = tab?.id;
   $("page-url").textContent = pageUrl || "(no page)";
   const testable = /^(https?|file):/i.test(pageUrl);
   $("start").disabled = !testable;
   if (!testable) $("page-url").textContent += " (this page can't be tested)";
+  $("use-login").disabled = !/^https?:/i.test(pageUrl);
 
   const saved = await chrome.storage.local.get(["tester", "checks", "mode", "submitForms"]);
   renderChecks(saved.checks);
@@ -87,6 +131,16 @@ async function init() {
 
 $("setup").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const useLogin = $("use-login").checked;
+  // Must be the first await: Chrome only shows the permission prompt during the click.
+  if (useLogin) {
+    const granted = await chrome.permissions.request({ permissions: ["cookies"], origins: [`${new URL(pageUrl).origin}/*`] });
+    if (!granted) {
+      $("status").hidden = false;
+      setStatus("Chrome permission was not given, so your login can't be copied. Untick \"Use my login\" to test without it.", true);
+      return;
+    }
+  }
   const checks = [...document.querySelectorAll('input[name="check"]:checked')].map((i) => i.value);
   if (checks.length === 0) {
     $("status").hidden = false;
@@ -103,6 +157,14 @@ $("setup").addEventListener("submit", async (event) => {
   if (checks.length < CHECKS.length) request.checks = checks;
   if (tester) request.tester = tester;
   if (scope) request.scope = scope;
+  if (useLogin) {
+    try {
+      request.auth = await collectLogin(pageUrl);
+    } catch {
+      setStatus("Could not read your login for this site.", true);
+      return;
+    }
+  }
   const res = await chrome.runtime.sendMessage({ cmd: "start", request });
   if (!res?.ok) setStatus(res?.error ?? "Could not start the test.", true);
 });

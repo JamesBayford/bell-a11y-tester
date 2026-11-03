@@ -30,13 +30,15 @@ import {
 } from "../types.js";
 import { redactText } from "../util/redactText.js";
 import { VERSION } from "../version.js";
-import { withSession, type Session } from "./session.js";
+import { withSession, type BrowserStorageState, type Session } from "./session.js";
 import { resolveStorybookUrl } from "./storybook.js";
 
 export interface AuditOptions {
   url: string;
   scope?: string;
   storageStatePath?: string;
+  /** In-memory login; never saved in the report or history. Not with storageStatePath. */
+  storageState?: BrowserStorageState;
   /** Default: all implemented checks. */
   checks?: readonly CheckId[];
   /** Absolute; report.html and screenshots/ are written here. */
@@ -152,6 +154,9 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[
   // Throws for Storybook docs pages.
   resolveStorybookUrl(opts.url);
   if (typeof opts.outDir !== "string" || !path.isAbsolute(opts.outDir)) throw new Error("runAudit: outDir must be an absolute path.");
+  if (opts.storageState !== undefined && opts.storageStatePath !== undefined) {
+    throw new Error("runAudit: use storageState or storageStatePath, not both.");
+  }
   if (opts.historyDir !== undefined && (typeof opts.historyDir !== "string" || !path.isAbsolute(opts.historyDir))) {
     throw new Error("runAudit: historyDir must be an absolute path.");
   }
@@ -219,6 +224,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
       driver,
       ...(opts.scope !== undefined && { scope: opts.scope }),
       ...(opts.storageStatePath !== undefined && { storageStatePath: opts.storageStatePath }),
+      ...(opts.storageState !== undefined && { storageState: opts.storageState }),
       ...(opts.headless !== undefined && { headless: opts.headless }),
     },
     async (session) => {

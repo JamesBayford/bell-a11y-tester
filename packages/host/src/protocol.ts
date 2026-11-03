@@ -3,8 +3,8 @@
 
 /** Chrome rejects host -> extension messages over 1 MB. */
 export const MAX_OUTGOING_BYTES = 1024 * 1024;
-/** Our requests are small; anything larger is not from our extension. */
-export const MAX_INCOMING_BYTES = 64 * 1024;
+/** Requests can carry a copied login (cookies and local storage); anything larger is not from our extension. */
+export const MAX_INCOMING_BYTES = 4 * 1024 * 1024;
 
 export class FrameError extends Error {}
 
