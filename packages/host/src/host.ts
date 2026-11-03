@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import {
-  VERSION,
+  TOOL_VERSION,
   redactText,
   resolveStorybookUrl,
   type AuditOptions,
@@ -94,7 +94,7 @@ export function createHost(deps: HostDeps): { handle: (message: unknown) => Prom
       return;
     }
     if (req.type === "ping") {
-      deps.send({ type: "pong", version: VERSION, busy: running });
+      deps.send({ type: "pong", version: TOOL_VERSION, busy: running });
       return;
     }
     if (running) {

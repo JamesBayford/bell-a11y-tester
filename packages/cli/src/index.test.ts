@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { VERSION, type AuditResult, type CheckResult, type Issue, type ScreenReaderDriver } from "@bell-a11y/core";
+import { TOOL_VERSION, VERSION, type AuditResult, type CheckResult, type Issue, type ScreenReaderDriver } from "@bell-a11y/core";
 import { installStopHandlers, main, type CliDeps } from "./index.js";
 
 const CWD = path.resolve("/work/site");
@@ -77,7 +77,7 @@ describe("main: help and version", () => {
   it("prints the version with --version without creating a driver", async () => {
     const t = setup();
     expect(await main(["--version"], t.deps)).toBe(0);
-    expect(t.out).toEqual([`bell-a11y ${VERSION}`]);
+    expect(t.out).toEqual([`bell-a11y ${TOOL_VERSION}`]);
     expect(t.createDriver).not.toHaveBeenCalled();
     expect(t.runAudit).not.toHaveBeenCalled();
   });

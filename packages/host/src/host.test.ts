@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { VERSION, type AuditOptions, type AuditResult, type CheckResult, type Issue, type ScreenReaderDriver } from "@bell-a11y/core";
+import { TOOL_VERSION, VERSION, type AuditOptions, type AuditResult, type CheckResult, type Issue, type ScreenReaderDriver } from "@bell-a11y/core";
 import { createHost, type HostDeps } from "./host.js";
 
 const REPORTS = path.resolve("/work/reports");
@@ -68,7 +68,7 @@ describe("host: ping and invalid requests", () => {
   it("answers ping with the version", async () => {
     const t = setup();
     await t.host.handle({ type: "ping" });
-    expect(t.sent).toEqual([{ type: "pong", version: VERSION, busy: false }]);
+    expect(t.sent).toEqual([{ type: "pong", version: TOOL_VERSION, busy: false }]);
   });
 
   it.each([

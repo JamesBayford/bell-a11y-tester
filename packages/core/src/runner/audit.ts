@@ -29,7 +29,7 @@ import {
   type TranscriptStep,
 } from "../types.js";
 import { redactText } from "../util/redactText.js";
-import { VERSION } from "../version.js";
+import { TOOL_VERSION } from "../version.js";
 import { withSession, type BrowserStorageState, type Session } from "./session.js";
 import { resolveStorybookUrl } from "./storybook.js";
 
@@ -281,7 +281,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
   const authProfile = opts.authProfile ?? meta.authProfile;
   const query = storybook === null ? queryHash(opts.url) : undefined;
   const runMeta: RunMeta = {
-    toolVersion: VERSION,
+    toolVersion: TOOL_VERSION,
     url: meta.url,
     ...(meta.scope !== undefined && { scope: meta.scope }),
     ...(storybook !== null && { storyId: storybook.storyId }),

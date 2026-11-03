@@ -1,4 +1,4 @@
-export { VERSION } from "./version.js";
+export { TOOL_VERSION, VERSION } from "./version.js";
 export * from "./ax/buildExpectations.js";
 export * from "./ax/selector.js";
 export * from "./ax/snippet.js";

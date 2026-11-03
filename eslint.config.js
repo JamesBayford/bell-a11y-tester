@@ -11,4 +11,10 @@ export default tseslint.config(
       globals: { chrome: "readonly", document: "readonly", crypto: "readonly", window: "readonly", URL: "readonly" },
     },
   },
+  {
+    files: ["scripts/**/*.mjs"],
+    languageOptions: {
+      globals: { console: "readonly", process: "readonly", URL: "readonly" },
+    },
+  },
 );

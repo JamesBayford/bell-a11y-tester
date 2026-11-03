@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
   NvdaDriver,
-  VERSION,
+  TOOL_VERSION,
   emergencyStop,
   redactUrl,
   resolveStorybookUrl,
@@ -186,7 +186,7 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
     return 0;
   }
   if (values.version === true) {
-    d.stdout(`bell-a11y ${VERSION}`);
+    d.stdout(`bell-a11y ${TOOL_VERSION}`);
     return 0;
   }
   let opts: AuditOptions;
