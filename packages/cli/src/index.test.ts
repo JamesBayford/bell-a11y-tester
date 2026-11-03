@@ -56,6 +56,7 @@ function setup(impl?: CliDeps["runAudit"], overrides: Partial<CliDeps> = {}) {
   const runAudit = vi.fn<CliDeps["runAudit"]>(impl ?? (async () => auditResult([check()])));
   const createDriver = vi.fn<CliDeps["createDriver"]>(fakeDriver);
   const validate = vi.fn<CliDeps["validate"]>(async () => []);
+  const openReport = vi.fn<CliDeps["openReport"]>();
   const deps: Partial<CliDeps> = {
     runAudit,
     validate,
@@ -64,10 +65,12 @@ function setup(impl?: CliDeps["runAudit"], overrides: Partial<CliDeps> = {}) {
     platform: "win32",
     stdout: (s) => out.push(s),
     stderr: (s) => err.push(s),
+    now: () => new Date(2026, 10, 3, 14, 30, 5),
+    openReport,
     ...overrides,
   };
   const optsPassed = () => runAudit.mock.calls[0]?.[0];
-  return { deps, out, err, runAudit, createDriver, optsPassed };
+  return { deps, out, err, runAudit, createDriver, optsPassed, openReport };
 }
 
 describe("main: help and version", () => {
@@ -168,15 +171,28 @@ describe("main: usage errors", () => {
 });
 
 describe("main: options mapping", () => {
-  it("resolves relative paths against cwd and defaults --out", async () => {
+  it("resolves relative paths against cwd and defaults --out to a dated folder under reports", async () => {
     const t = setup();
     await main(["--url", "https://example.com/", "--storage-state", "auth/user.json", "--history", "hist"], t.deps);
     expect(t.optsPassed()).toMatchObject({
       url: "https://example.com/",
-      outDir: path.join(CWD, "bell-a11y-report"),
+      outDir: path.join(CWD, "reports", "2026-11-03_143005_example-com"),
       storageStatePath: path.join(CWD, "auth", "user.json"),
       historyDir: path.join(CWD, "hist"),
     });
+  });
+
+  it("defaults history to reports/history when --out and --history are not given", async () => {
+    const t = setup();
+    await main(["--url", "https://sb.example.com/?path=/story/components-heading--all-variants&token=secret"], t.deps);
+    expect(t.optsPassed()?.outDir).toBe(path.join(CWD, "reports", "2026-11-03_143005_components-heading-all-variants"));
+    expect(t.optsPassed()?.historyDir).toBe(path.join(CWD, "reports", "history"));
+  });
+
+  it("names the default folder from host and path only, never the query", async () => {
+    const t = setup();
+    await main(["--url", "https://www.bell.ca/Mobility/Plans?token=abc123#x"], t.deps);
+    expect(t.optsPassed()?.outDir).toBe(path.join(CWD, "reports", "2026-11-03_143005_www-bell-ca-mobility-plans"));
   });
 
   it("resolves a relative --out and leaves history off by default", async () => {
@@ -367,6 +383,36 @@ describe("main: output", () => {
       `History: ${path.join(CWD, "hist", "run.json")}`,
       "Note: Screenshots were capped at 50.",
     ]);
+  });
+
+  it("opens the report after a finished run, even with fail issues", async () => {
+    const t = setup(async () => auditResult([check({ issues: [failIssue] })]));
+    expect(await main(["--url", "https://example.com/"], t.deps)).toBe(1);
+    expect(t.openReport).toHaveBeenCalledExactlyOnceWith(path.join(CWD, "bell-a11y-report", "report.html"));
+  });
+
+  it("does not open the report with --no-open", async () => {
+    const t = setup();
+    expect(await main(["--url", "https://example.com/", "--no-open"], t.deps)).toBe(0);
+    expect(t.openReport).not.toHaveBeenCalled();
+  });
+
+  it("does not open anything when the run throws", async () => {
+    const t = setup(async () => {
+      throw new Error("boom");
+    });
+    expect(await main(["--url", "https://example.com/"], t.deps)).toBe(3);
+    expect(t.openReport).not.toHaveBeenCalled();
+  });
+
+  it("keeps the exit code and prints a hint when opening fails", async () => {
+    const t = setup(undefined, {
+      openReport: () => {
+        throw new Error("no explorer");
+      },
+    });
+    expect(await main(["--url", "https://example.com/"], t.deps)).toBe(0);
+    expect(t.err).toContain("Could not open the report automatically; open the path above in a browser.");
   });
 });
 

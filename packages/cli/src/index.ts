@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,9 +26,37 @@ export interface CliDeps {
   platform: NodeJS.Platform;
   stdout: (s: string) => void;
   stderr: (s: string) => void;
+  now: () => Date;
+  openReport: (reportPath: string) => void;
 }
 
-const DEFAULT_OUT = "bell-a11y-report";
+const REPORTS_DIR = "reports";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const stamp = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+
+// Story id, or host + path only: query strings can hold tokens.
+export function runFolderName(url: string, storyId: string | undefined, now: Date): string {
+  let label = storyId ?? "";
+  if (label === "") {
+    try {
+      const u = new URL(url);
+      label = u.protocol === "file:" ? path.basename(decodeURIComponent(u.pathname)) : `${u.hostname}${u.pathname}`;
+    } catch {
+      label = "page";
+    }
+  }
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
+  return `${stamp(now)}_${slug === "" ? "page" : slug}`;
+}
+
+// explorer.exe opens the file with the default browser; no shell, so the path is never interpreted.
+function openWithDefaultApp(reportPath: string): void {
+  const child = spawn("explorer.exe", [reportPath], { detached: true, stdio: "ignore" });
+  child.on("error", () => undefined);
+  child.unref();
+}
 
 export const USAGE = `Usage: bell-a11y --url <url> [options]
 
@@ -39,9 +68,10 @@ Options:
   --storage-state <file>  Playwright storageState JSON for a signed-in session.
   --checks <ids>          Comma-separated check ids (default: all available):
                           headings, landmarks, forms, quickNav, widgets, axe, tabOrder, links.
-  --out <dir>             Report directory (default: ./${DEFAULT_OUT}).
-  --history <dir>         Compare with the previous run in <dir> and save this run there.
-                          History is off unless this flag is given.
+  --out <dir>             Report directory (default: ./${REPORTS_DIR}/<date-time>_<story or page>).
+  --history <dir>         Compare with the previous run in <dir> and save this run there
+                          (default: ./${REPORTS_DIR}/history when --out is not given; otherwise off).
+  --no-open               Do not open the report in the browser when the run finishes.
   --tester <name>         Tester name shown in the report.
   --auth-profile <name>   Auth profile label (default: storage-state file name).
   --no-screenshots        Do not capture issue screenshots.
@@ -83,6 +113,7 @@ const OPTIONS = {
   component: { type: "boolean" },
   page: { type: "boolean" },
   "dialog-trigger": { type: "string", multiple: true },
+  "no-open": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const satisfies ParseArgsConfig["options"];
@@ -114,16 +145,20 @@ function parseChecks(value: string): CheckId[] {
   return ids as CheckId[];
 }
 
-function toAuditOptions(v: CliValues, cwd: string): AuditOptions {
+function toAuditOptions(v: CliValues, cwd: string, now: Date): AuditOptions {
   for (const [name, value] of Object.entries(v)) {
     if (value === "" || (Array.isArray(value) && value.includes(""))) throw new UsageError(`--${name} must not be empty.`);
   }
   if (v.url === undefined) throw new UsageError("--url is required.");
   if (v.component === true && v.page === true) throw new UsageError("--component and --page cannot be used together.");
-  const opts: AuditOptions = { url: v.url, outDir: path.resolve(cwd, v.out ?? DEFAULT_OUT) };
+  const storyId = resolveStorybookUrl(v.url)?.storyId;
+  const outDir =
+    v.out !== undefined ? path.resolve(cwd, v.out) : path.resolve(cwd, REPORTS_DIR, runFolderName(v.url, storyId, now));
+  const opts: AuditOptions = { url: v.url, outDir };
   if (v.scope !== undefined) opts.scope = v.scope;
   if (v["storage-state"] !== undefined) opts.storageStatePath = path.resolve(cwd, v["storage-state"]);
   if (v.history !== undefined) opts.historyDir = path.resolve(cwd, v.history);
+  else if (v.out === undefined) opts.historyDir = path.resolve(cwd, REPORTS_DIR, "history");
   if (v.tester !== undefined) opts.tester = v.tester;
   if (v["auth-profile"] !== undefined) opts.authProfile = v["auth-profile"];
   if (v.checks !== undefined) opts.checks = parseChecks(v.checks);
@@ -145,6 +180,8 @@ function defaultDeps(): CliDeps {
     platform: process.platform,
     stdout: (s) => process.stdout.write(`${s}\n`),
     stderr: (s) => process.stderr.write(`${s}\n`),
+    now: () => new Date(),
+    openReport: openWithDefaultApp,
   };
 }
 
@@ -173,7 +210,7 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
   let opts: AuditOptions;
   let storybook: ReturnType<typeof resolveStorybookUrl>;
   try {
-    opts = toAuditOptions(values, d.cwd);
+    opts = toAuditOptions(values, d.cwd, d.now());
     storybook = resolveStorybookUrl(opts.url);
   } catch (error) {
     return usageError(error);
@@ -223,6 +260,13 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
   d.stdout(`Report: ${result.reportPath}`);
   if (result.historyPath !== undefined) d.stdout(`History: ${result.historyPath}`);
   for (const note of result.notes) d.stdout(`Note: ${note}`);
+  if (values["no-open"] !== true) {
+    try {
+      d.openReport(result.reportPath);
+    } catch {
+      d.stderr("Could not open the report automatically; open the path above in a browser.");
+    }
+  }
   const results = result.run.results;
   const errored = results.some((r) => r.status === "errored");
   const failed = results.some((r) => r.issues.some((i) => i.outcome === "fail"));
