@@ -337,6 +337,15 @@ export const RULES: readonly RuleDef[] = [
     fix: "Remove phrases like \"image of\" or \"picture of\"; screen readers already announce the image role.",
   },
   {
+    id: "image-alt-generic",
+    checkId: "quickNav",
+    title: "Image alt text is a placeholder",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["1.1.1"],
+    fix: 'Replace placeholder text such as "Hero image" or "Banner" with what the image shows, or use alt="" if it is decorative.',
+  },
+  {
     id: "image-alt-accurate",
     checkId: "quickNav",
     title: "Confirm image alt text is accurate",

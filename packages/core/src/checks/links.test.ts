@@ -139,6 +139,11 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
       return send(200, { "set-cookie": "injected=1; Path=/" });
     case "/slow":
       return;
+    // Like a corporate proxy: only the browser gets an answer, the checker's own client hangs.
+    case "/browser-only-ok":
+    case "/browser-only-missing":
+      if (!/Chrome/.test(req.headers["user-agent"] ?? "")) return;
+      return send(url.pathname.endsWith("missing") ? 404 : 200);
     case "/auth":
       return send(/(?:^|;\s*)session=yes(?:;|$)/.test(req.headers.cookie ?? "") ? 200 : 401);
     default:
@@ -235,12 +240,23 @@ describe("runLinksCheck", { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("reports a timed-out target with a short reason and does not retry with GET", async () => {
+  it("does not report a target it cannot reach as broken, and lists it in an info step", async () => {
     const { result } = await run(page('<a id="s" href="/slow">a</a>'), { requestTimeoutMs: 300 });
-    expect(result.issues.map((i) => [i.element?.selector, i.message, i.actual])).toEqual([
-      ["#s", "Link target could not be reached (timed out).", "timed out"],
+    expect(result.issues).toEqual([]);
+    expect(actions(result)).toEqual([
+      "Checking 1 link (1 unique URL)",
+      "1 link could not be checked from this computer (1 timed out); not reported as broken, check manually if needed",
+      summary(0, 0, 0),
     ]);
-    expect(requestsTo("/slow").map((r) => r.method)).toEqual(["HEAD"]);
+    // The checker gives up after HEAD; the browser re-check also stops at the timeout.
+    expect(requestsTo("/slow").map((r) => r.method)).toEqual(["HEAD", "HEAD"]);
+  });
+
+  it("re-checks same-site links through the browser when the checker cannot reach them (feedback: proxy timeouts)", async () => {
+    const url = page('<a id="ok" href="/browser-only-ok">a</a><a id="bad" href="/browser-only-missing">b</a>');
+    const { result } = await run(url, { requestTimeoutMs: 500 });
+    expect(result.issues.map((i) => [i.element?.selector, i.actual])).toEqual([["#bad", "HTTP 404"]]);
+    expect(actions(result)).toEqual(["Checking 2 links (2 unique URLs)", summary(1, 0, 0)]);
   });
 
   it("does not report 429 as broken and records it in an info step", async () => {
@@ -543,11 +559,12 @@ describe("runLinksCheck", { timeout: 30_000 }, () => {
     const url = page('<a href="/slow?n=1">1</a><a href="/slow?n=2">2</a><a href="/slow?n=3">3</a>');
     const { result } = await run(url, { concurrency: 1, requestTimeoutMs: 500, totalTimeoutMs: 200 });
     expect(requests.map((r) => r.path)).toEqual(["/slow?n=1"]);
-    expect(result.issues.map((i) => i.actual)).toEqual(["timed out"]);
+    expect(result.issues).toEqual([]);
     expect(actions(result)).toEqual([
       "Checking 3 links (3 unique URLs)",
       "Stopped checking links after 0.2 s; 2 URLs not checked",
-      summary(1, 0, 0),
+      "1 link could not be checked from this computer (1 timed out); not reported as broken, check manually if needed",
+      summary(0, 0, 0),
     ]);
   });
 

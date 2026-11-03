@@ -125,6 +125,64 @@ const safeHelpUrl = (raw: string): string | undefined => {
   }
 };
 
+// Plain-language corrections for common rules; others fall back to axe's own description.
+const AXE_FIXES: Readonly<Record<string, string>> = {
+  "button-name":
+    "Give the button a name screen readers can announce: visible text, aria-label or aria-labelledby. Icon-only buttons need an aria-label that describes the action.",
+  "link-name":
+    "Give the link a name: visible text, alt text on its image, or aria-label. The name should say where the link goes.",
+  "image-alt": 'Add an alt attribute that describes the image, or alt="" if the image is decorative.',
+  label: "Connect a visible label to the field (<label for> or aria-labelledby). Placeholder text alone is not a label.",
+  "aria-hidden-focus":
+    'Content inside aria-hidden="true" must not be focusable: remove aria-hidden, or make the controls inside unfocusable (tabindex="-1" or inert).',
+  "nested-interactive":
+    "Do not put a focusable control inside another control; screen readers announce only the outer one. Move the inner control outside.",
+  "duplicate-id-aria": "Give each element a unique id so aria-labelledby, aria-describedby and <label for> point at one element.",
+  list: "A <ul> or <ol> may only contain <li> elements (and <script>/<template>) as direct children.",
+  listitem: "Put each <li> directly inside a <ul> or <ol> (or an element with role=\"list\").",
+  "heading-order": "Do not skip heading levels: use a level at most one deeper than the heading before it.",
+  "scrollable-region-focusable":
+    'Make the scrolling area reachable by keyboard: add tabindex="0" and an accessible name, or make sure it contains a focusable element.',
+  "html-has-lang": 'Add a lang attribute to <html>, for example lang="en" or lang="fr".',
+  "frame-title": "Add a title attribute to the iframe that describes its content.",
+  "aria-valid-attr-value": "Correct the ARIA attribute value; ID references must point at elements that exist on the page.",
+};
+
+const CONTRAST_REVIEW =
+  "Check the text against what is behind it with a contrast checker: at least 4.5:1, or 3:1 for large text (24 px, or 18.66 px bold). axe could not determine the background (image, gradient or overlapping element).";
+const CONTRAST_FAIL = "Change the text or background colour so the contrast is at least 4.5:1, or 3:1 for large text (24 px, or 18.66 px bold).";
+
+// Roles a <button> may open; the button keeps its own role and points at the popup.
+const POPUP_ROLES: Readonly<Record<string, string>> = { menu: "menu", menubar: "menu", listbox: "listbox", tree: "tree", grid: "grid" };
+
+/** The reasons axe lists, without its "Fix any of the following:" headers. */
+export function axeReasons(failureSummary: string): string[] {
+  return failureSummary
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !/^Fix (?:any|all) of the following:?$/i.test(line));
+}
+
+/** Why the element fails and how to correct it, specific to the element where possible. */
+export function axeGuidance(ruleId: string, html: string, reasons: readonly string[], incomplete: boolean, description: string): { why: string; fix: string } {
+  const why = reasons.join("; ");
+  const tag = /^<([a-z][a-z0-9-]*)/i.exec(html)?.[1]?.toLowerCase();
+  if (ruleId === "aria-allowed-role" && tag !== undefined) {
+    const role = reasons.map((r) => /^ARIA role (\S+) is not allowed/i.exec(r)?.[1]).find((r) => r !== undefined);
+    if (role !== undefined) {
+      const popup = POPUP_ROLES[role];
+      const an = /^[aeiou]/.test(tag) ? "an" : "a";
+      const fix =
+        tag === "button" && popup !== undefined
+          ? `A <button> that opens a ${role} must keep its button role. Remove role="${role}" from the button, add aria-haspopup="${popup}" and aria-expanded to it, and put role="${role}" on the list it opens.`
+          : `Remove role="${role}" from the <${tag}>. ${an === "an" ? "An" : "A"} <${tag}> has its own role, and "${role}" changes how screen readers announce it. If it must act as a ${role}, use an element that allows that role (such as a <div> or <ul>) with the matching keyboard behaviour.`;
+      return { why: `role="${role}" is not allowed on ${an} <${tag}> element`, fix };
+    }
+  }
+  if (ruleId === "color-contrast") return { why, fix: incomplete ? CONTRAST_REVIEW : CONTRAST_FAIL };
+  return { why, fix: AXE_FIXES[ruleId] ?? description };
+}
+
 /** Turns the in-page axe result into issues plus info transcript lines, dropping or capping untrusted fields. */
 export function issuesFromAxeResults(
   raw: AxePageResult,
@@ -156,12 +214,13 @@ export function issuesFromAxeResults(
       fix: description,
     };
     for (const n of r.nodes) {
-      const actual = clip(n.failureSummary);
+      const guidance = axeGuidance(r.id, n.html, axeReasons(n.failureSummary), incomplete, description);
+      const actual = clip(guidance.why);
       issues.push({
         ...makeIssueFromRule(rule, {
           message: help,
           element: { selector: n.selector, html: n.html },
-          expected: description,
+          expected: clip(guidance.fix),
           ...(actual !== "" && { actual }),
           stepsToReproduce: [
             "Open the page",

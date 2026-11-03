@@ -434,7 +434,14 @@ describe("runQuickNavCheck", () => {
       `<img id="n1" src="${GIF}" alt="Photo 2024 award ceremony">` +
       `<img id="n2" src="${GIF}" alt="Image 1 of 5">` +
       `<img id="n3" src="${GIF}" alt="Photo 3: our store">` +
-      '<img id="fb" src="img/facebook.svg" alt="Facebook">';
+      '<img id="fb" src="img/facebook.svg" alt="Facebook">' +
+      // Placeholder alt texts (feedback: "Hero image" on a careers page).
+      `<img id="g1" src="${GIF}" alt="Hero image">` +
+      `<img id="g2" src="${GIF}" alt="Banner">` +
+      `<img id="g3" src="${GIF}" alt="Image placeholder">` +
+      `<img id="g4" src="${GIF}" alt="Image principale">` +
+      `<img id="g5" src="${GIF}" alt="Logo">` +
+      `<img id="ok2" src="${GIF}" alt="Hero of the year award">`;
     const { result } = await run(await page("files.html", body), {});
     expect(bySelector(result)).toEqual([
       ["image-alt-accurate", "#fb"],
@@ -442,6 +449,7 @@ describe("runQuickNavCheck", () => {
       ["image-alt-accurate", "#n2"],
       ["image-alt-accurate", "#n3"],
       ["image-alt-accurate", "#ok"],
+      ["image-alt-accurate", "#ok2"],
       ["image-alt-filename", "#f1"],
       ["image-alt-filename", "#f2"],
       ["image-alt-filename", "#f3"],
@@ -449,6 +457,11 @@ describe("runQuickNavCheck", () => {
       ["image-alt-filename", "#f5"],
       ["image-alt-filename", "#f6"],
       ["image-alt-filename", "#r4"],
+      ["image-alt-generic", "#g1"],
+      ["image-alt-generic", "#g2"],
+      ["image-alt-generic", "#g3"],
+      ["image-alt-generic", "#g4"],
+      ["image-alt-generic", "#g5"],
       ["image-alt-redundant", "#r1"],
       ["image-alt-redundant", "#r2"],
       ["image-alt-redundant", "#r3"],

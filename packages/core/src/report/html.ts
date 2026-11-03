@@ -37,11 +37,12 @@ const REVIEW_SCRIPT = `(function () {
   var hideBox = document.getElementById("hide-dismissed");
   function dismissed(s) { return !!s && (s.verdict === "false-positive" || s.verdict === "fine"); }
   function reviewed(s) { return !!s && (!!s.verdict || !!(s.comment || "").trim()); }
+  function ids(el) { return el.getAttribute("data-issue").split(" "); }
   function applyHide() {
-    var articles = document.querySelectorAll("article.issue");
-    for (var i = 0; i < articles.length; i++) {
-      var a = articles[i];
-      var d = dismissed(state[a.getAttribute("data-issue")]);
+    var blocks = document.querySelectorAll(".issue");
+    for (var i = 0; i < blocks.length; i++) {
+      var a = blocks[i];
+      var d = ids(a).every(function (id) { return dismissed(state[id]); });
       a.classList.toggle("dismissed", d);
       a.hidden = hideBox.checked && d && !a.contains(document.activeElement);
     }
@@ -56,27 +57,29 @@ const REVIEW_SCRIPT = `(function () {
     try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) { /* private mode: reviews last until the tab closes */ }
     update();
   }
-  function set(id, field, value) {
-    var s = state[id] || {};
-    s[field] = value;
-    state[id] = s;
+  function set(targets, field, value) {
+    targets.forEach(function (id) {
+      var s = state[id] || {};
+      s[field] = value;
+      state[id] = s;
+    });
     save();
   }
   var sets = document.querySelectorAll("fieldset.review");
   for (var i = 0; i < sets.length; i++) {
     (function (fs) {
-      var id = fs.getAttribute("data-issue");
-      var s = state[id] || {};
+      var targets = ids(fs);
+      var s = state[targets[0]] || {};
       var radios = fs.querySelectorAll("input[type=radio]");
       for (var j = 0; j < radios.length; j++) {
         (function (r) {
           r.checked = r.value === s.verdict;
-          r.addEventListener("change", function () { set(id, "verdict", r.value); });
+          r.addEventListener("change", function () { set(targets, "verdict", r.value); });
         })(radios[j]);
       }
       var ta = fs.querySelector("textarea");
       ta.value = s.comment || "";
-      ta.addEventListener("input", function () { set(id, "comment", ta.value); });
+      ta.addEventListener("input", function () { set(targets, "comment", ta.value); });
     })(sets[i]);
   }
   hideBox.addEventListener("change", applyHide);
@@ -282,11 +285,12 @@ const VERDICTS: [string, string][] = [
   ["fine", "Fine after manual review"],
 ];
 
-function renderReviewControls(n: number): Safe {
-  return html`<fieldset class="review" data-issue="${n}"><legend>Your review of issue ${n}</legend>
-${VERDICTS.map(([value, label]) => html`<label><input type="radio" name="review-${n}" value="${value}"> ${label}</label>`)}
-<label for="review-${n}-comment">Why? (especially for false positives)</label>
-<textarea id="review-${n}-comment"></textarea></fieldset>`;
+function renderReviewControls(ids: readonly number[], legend: string): Safe {
+  const key = ids.length === 1 ? String(ids[0]) : `g${ids[0]}`;
+  return html`<fieldset class="review" data-issue="${ids.join(" ")}"><legend>${legend}</legend>
+${VERDICTS.map(([value, label]) => html`<label><input type="radio" name="review-${key}" value="${value}"> ${label}</label>`)}
+<label for="review-${key}-comment">Why? (especially for false positives)</label>
+<textarea id="review-${key}-comment"></textarea></fieldset>`;
 }
 
 function renderReviewBar(model: ReportModel): Safe {
@@ -374,12 +378,56 @@ ${issue.stepsToReproduce.length > 0 && field("Steps to reproduce", html`<ol>${is
 ${steps.length > 0 && field("Screen reader transcript", html`<ol>${steps.map(renderTranscriptStep)}</ol>`)}
 ${r.alsoReportedBy.length > 0 && field("Also reported by", html`<ul>${r.alsoReportedBy.map((m) => html`<li>${m.ruleId} (${m.checkId} check)</li>`)}</ul>`)}
 ${issue.helpUrl !== undefined && field("More information", link(issue.helpUrl, issue.helpUrl))}
-</dl>${REVIEW_CONTROLS && renderReviewControls(n)}</article>`;
+</dl>${REVIEW_CONTROLS && renderReviewControls([n], `Your review of issue ${n}`)}</article>`;
+}
+
+// Contrast results are numerous and alike, so each outcome gets one table instead of a card per element.
+const GROUPED_RULE = "axe/color-contrast";
+
+function renderContrastGroup(model: ReportModel, indexes: readonly number[]): Safe {
+  const first = model.issues[indexes[0] ?? -1];
+  if (first === undefined) return html``;
+  const nums = indexes.map((i) => i + 1);
+  const { issue } = first;
+  const id = `contrast-${issue.outcome}`;
+  const rows = indexes.map((i) => {
+    const r = model.issues[i];
+    if (r === undefined) return html``;
+    const el = r.issue.element;
+    return html`<tr id="issue-${i + 1}"><th scope="row">Issue ${i + 1}${r.history !== undefined && html` (${HISTORY_LABEL[r.history]})`}</th><td>${el !== undefined && html`<code>${el.selector}</code><pre><code>${el.html}</code></pre>`}</td><td>${r.issue.actual ?? ""}</td></tr>`;
+  });
+  const field = (label: string, value: Part) => html`<dt>${label}</dt><dd>${value}</dd>`;
+  return html`<div class="issue issue-group" data-issue="${nums.join(" ")}" role="group" aria-labelledby="${id}-h">
+<h3 id="${id}-h">Colour contrast: ${OUTCOME_LABEL[issue.outcome]} (${indexes.length} ${indexes.length === 1 ? "element" : "elements"})</h3>
+<p><span class="badge outcome-${issue.outcome}">${OUTCOME_LABEL[issue.outcome]}</span> <span class="badge">Severity: ${SEVERITY_LABEL[first.severity]}</span></p>
+<dl>
+${field("Message", issue.message)}
+${first.fix !== "" && field("How to fix", first.fix)}
+${field("Criteria", html`<ul>${first.criteria.map((c) => html`<li>${link(c.understandingUrl, `${c.sc} ${c.name} (Level ${c.level})`)}</li>`)}</ul>`)}
+${issue.helpUrl !== undefined && field("More information", link(issue.helpUrl, issue.helpUrl))}
+</dl>
+<table><caption>Elements with ${issue.outcome === "fail" ? "insufficient" : "uncertain"} colour contrast</caption>
+<thead><tr><th scope="col">Issue</th><th scope="col">Element</th><th scope="col">What axe found</th></tr></thead>
+<tbody>${rows}</tbody></table>
+${REVIEW_CONTROLS && renderReviewControls(nums, `Your review of these ${indexes.length} colour contrast results`)}</div>`;
 }
 
 function renderIssues(model: ReportModel, shots: ReadonlyMap<string, Uint8Array> | undefined): Safe {
+  const groups = new Map<Outcome, number[]>();
+  model.issues.forEach((r, i) => {
+    if (r.issue.ruleId !== GROUPED_RULE) return;
+    const list = groups.get(r.issue.outcome) ?? [];
+    list.push(i);
+    groups.set(r.issue.outcome, list);
+  });
+  // Each table goes where its first issue would have been, so the page keeps its outcome order.
+  const blocks = model.issues.map((r, i) => {
+    if (r.issue.ruleId !== GROUPED_RULE) return renderIssue(model, r, i, shots);
+    const group = groups.get(r.issue.outcome) ?? [];
+    return group[0] === i ? renderContrastGroup(model, group) : html``;
+  });
   return html`<section aria-labelledby="issues-h"><h2 id="issues-h">Issues (${model.issues.length})</h2>
-${model.issues.length === 0 ? html`<p>No issues found by automated checks.</p>` : model.issues.map((r, i) => renderIssue(model, r, i, shots))}</section>`;
+${model.issues.length === 0 ? html`<p>No issues found by automated checks.</p>` : blocks}</section>`;
 }
 
 function renderFixedEntry(f: FixedIssue): Safe {

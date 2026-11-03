@@ -137,7 +137,7 @@ describe("issuesFromAxeResults", () => {
   it("defaults a null impact to moderate, drops 2.2-only tags and summarizes failureSummary", () => {
     const { issues, info } = issuesFromAxeResults(
       raw([
-        rule({ id: "fake-22", impact: null, tags: ["wcag22aa", "wcag258"], help: "H22", description: "D22", nodes: [{ selector: "#t", html: "<p>", failureSummary: "Fix this:\n  Line one\n  Line two" }] }),
+        rule({ id: "fake-22", impact: null, tags: ["wcag22aa", "wcag258"], help: "H22", description: "D22", nodes: [{ selector: "#t", html: "<p>", failureSummary: "Fix any of the following:\n  Line one\n  Line two" }] }),
         rule({ id: "fake-mixed", impact: "minor", tags: ["wcag2a", "wcag111", "wcag258"], nodes: [{ selector: "#t", html: "<p>", failureSummary: "" }] }),
       ]),
     );
@@ -145,7 +145,7 @@ describe("issuesFromAxeResults", () => {
       ["axe/fake-22", "advisory", "moderate", []],
       ["axe/fake-mixed", "fail", "minor", ["1.1.1"]],
     ]);
-    expect(issues[0]).toMatchObject({ message: "H22", expected: "D22", actual: "Fix this: Line one Line two" });
+    expect(issues[0]).toMatchObject({ message: "H22", expected: "D22", actual: "Line one; Line two" });
     expect(issues[1]?.actual).toBeUndefined();
     expect(info).toEqual(["2 violations, 0 needing review"]);
     expect(issuesFromAxeResults(raw([rule()])).capped).toEqual([]);
@@ -188,13 +188,50 @@ describe("issuesFromAxeResults", () => {
   it("caps help, description and failureSummary at 300 characters", () => {
     const long = "x".repeat(1000);
     const { issues } = issuesFromAxeResults(
-      raw([rule({ help: long, description: long, nodes: [{ selector: "#a", html: "", failureSummary: long }] })]),
+      raw([rule({ id: "fake-long", help: long, description: long, nodes: [{ selector: "#a", html: "", failureSummary: long }] })]),
     );
     const issue = issues[0];
     expect(issue?.message.length).toBe(300);
     expect(issue?.expected?.length).toBe(300);
     expect(issue?.actual?.length).toBe(300);
     expect(issue?.message.endsWith("\u2026")).toBe(true);
+  });
+
+  it("says why aria-allowed-role fails and what the correct markup is (feedback: language menu button)", () => {
+    const summary = "Fix any of the following:\n  ARIA role menu is not allowed for given element";
+    const { issues } = issuesFromAxeResults(
+      raw([
+        rule({
+          id: "aria-allowed-role",
+          help: "ARIA role should be appropriate for the element",
+          nodes: [
+            { selector: "#lang", html: '<button id="lang" role="menu">', failureSummary: summary },
+            { selector: "#nav", html: '<a id="nav" role="menu" href="/">', failureSummary: summary },
+          ],
+        }),
+      ]),
+    );
+    expect(issues.map((i) => [i.message, i.actual, i.expected])).toEqual([
+      [
+        "ARIA role should be appropriate for the element",
+        'role="menu" is not allowed on a <button> element',
+        'A <button> that opens a menu must keep its button role. Remove role="menu" from the button, add aria-haspopup="menu" and aria-expanded to it, and put role="menu" on the list it opens.',
+      ],
+      [
+        "ARIA role should be appropriate for the element",
+        'role="menu" is not allowed on an <a> element',
+        'Remove role="menu" from the <a>. An <a> has its own role, and "menu" changes how screen readers announce it. If it must act as a menu, use an element that allows that role (such as a <div> or <ul>) with the matching keyboard behaviour.',
+      ],
+    ]);
+  });
+
+  it("uses plain-language fixes for common rules and separates contrast review from contrast failures", () => {
+    const { issues } = issuesFromAxeResults(
+      raw([rule({ id: "button-name" }), rule({ id: "color-contrast" })], [rule({ id: "color-contrast" })]),
+    );
+    expect(issues[0]?.expected).toMatch(/^Give the button a name/);
+    expect(issues[1]?.expected).toMatch(/^Change the text or background colour/);
+    expect(issues[2]?.expected).toMatch(/^Check the text against what is behind it/);
   });
 });
 

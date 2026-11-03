@@ -45,6 +45,9 @@ const FILE_EXT = /\.(?:png|jpe?g|gif|svg|webp|bmp|avif|tiff?)$/i;
 const CAMERA_NAME = /^(?:img|image|dsc|dscn|pxl|photo|screenshot)[-_]?\d[\d_-]*$/i;
 const REDUNDANT =
   /^(?:(?:image|picture|photo|graphic|icon) of|(?:image|photo|illustration) de)(?!\p{L})|^(?:image|photo|picture|graphic|icon)$/u;
+// Placeholder wording that says nothing about the image (EN/FR); the whole alt text must match.
+const GENERIC =
+  /^(?:(?:hero|banner|header|main|feature[d]?|background|bg|card|slide|carousel|thumbnail|placeholder|default|stock)(?: (?:image|img|photo|picture|graphic|banner))?|(?:image|img|photo|picture|graphic) (?:placeholder|\d+)|thumb|logo|spacer|untitled|alt|alt text|image description|description|image principale|bannière|banniere|image d'en-tête|image d'en-tete|image de fond|logo de l'entreprise)$/iu;
 
 // Called with (linkSelectors, imageSelectors). Link targets are absolute without the fragment, tracking params or
 // a trailing slash; image basenames come from img src or an svg's <image> href (data: URLs have none). Never
@@ -354,6 +357,13 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
       add("image-alt-redundant", GRAPHICS, graphicSteps, e, {
         message: `Image alt text "${name}" repeats wording such as "image of" that NVDA already conveys by saying "graphic".`,
         expected: "alt text without the image type",
+        actual: `"${name}"`,
+        listenFor: describe(e),
+      });
+    } else if (GENERIC.test(collapse(e.name).replace(/[.:!]+$/, ""))) {
+      add("image-alt-generic", GRAPHICS, graphicSteps, e, {
+        message: `Image alt text "${name}" is a placeholder that does not describe the image.`,
+        expected: 'alt text describing what the image shows or does, or alt="" if it is decorative',
         actual: `"${name}"`,
         listenFor: describe(e),
       });

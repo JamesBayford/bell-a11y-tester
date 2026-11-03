@@ -156,6 +156,19 @@ function xssModel() {
   return model;
 }
 
+function contrastModel() {
+  const contrast = (selector: string, outcome: Issue["outcome"]): Issue =>
+    makeIssueFromRule(
+      { id: "axe/color-contrast", checkId: "axe", title: "t", outcome, severity: "serious", wcag: ["1.4.3"], fix: "f" },
+      { message: "Elements must meet minimum color contrast ratio thresholds", element: el(selector), actual: "Element has insufficient color contrast of 2.1", stepsToReproduce: ["Open the page"], transcriptRefs: [] },
+    );
+  return buildReportModel(
+    makeRun([
+      result("axe", [contrast("#x", "fail"), axeIssue("button-name", "#b"), contrast("#y", "fail"), contrast("#z", "needs-review")]),
+    ]),
+  );
+}
+
 describe("renderReportHtml", () => {
   it("escapes every untrusted field and never emits script, raw tags or javascript: links", () => {
     const full = renderReportHtml(xssModel(), { screenshots: new Map([[SHOT, PNG]]) });
@@ -396,6 +409,37 @@ describe("writeReport", () => {
   it("requires an absolute outDir", async () => {
     await expect(writeReport(sampleModel(), "relative/out")).rejects.toThrow("outDir must be an absolute path");
   });
+
+  it("groups colour contrast results into one table per outcome with one review control (feedback: contrast takes a lot of room)", async () => {
+    const outDir = path.join(tmp, "contrast");
+    const model = contrastModel();
+    const html = renderReportHtml(model);
+    expect(count(html, '<article class="issue"')).toBe(1);
+    expect(html).toContain("Colour contrast: Fail (2 elements)");
+    expect(html).toContain("Colour contrast: Needs manual review (1 element)");
+    expect(count(html, "<h3 ")).toBe(3);
+    for (const n of [1, 2, 3, 4]) expect(html).toContain(`id="issue-${n}"`);
+
+    const file = await writeReport(model, outDir);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ acceptDownloads: true });
+      await page.goto(pathToFileURL(file).href);
+      await page.getByRole("group", { name: "Your review of these 2 colour contrast results" }).getByLabel("Fine after manual review").check();
+      expect(await page.locator("#review-count").textContent()).toBe("2 reviewed, 2 dismissed");
+      await page.getByLabel("Hide dismissed issues (false positives and fine after review)").check();
+      expect(await page.getByRole("heading", { name: "Colour contrast: Fail (2 elements)" }).isHidden()).toBe(true);
+      expect(await page.getByRole("heading", { name: "Colour contrast: Needs manual review (1 element)" }).isVisible()).toBe(true);
+      const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export feedback" }).click()]);
+      const exported = JSON.parse(await readFile((await download.path()) ?? "", "utf8")) as { items: { ruleId: string; verdict: string }[] };
+      expect(exported.items.map((i) => [i.ruleId, i.verdict])).toEqual([
+        ["axe/color-contrast", "fine"],
+        ["axe/color-contrast", "fine"],
+      ]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 });
 
 describe("report accessibility self-test", () => {
@@ -410,5 +454,10 @@ describe("report accessibility self-test", () => {
     expect(axeResult.status).toBe("completed");
     const failures = axeResult.issues.filter((i) => i.outcome === "fail").map((i) => `${i.ruleId} ${i.element?.selector ?? ""}`);
     expect(failures).toEqual([]);
+    const contrast = await withSession({ url: GOOD, driver: new NoSpeechDriver(), headless: true }, async (s) => {
+      await s.page.setContent(renderReportHtml(contrastModel()));
+      return runAxeCheck(s);
+    });
+    expect(contrast.issues.filter((i) => i.outcome === "fail").map((i) => i.ruleId)).toEqual([]);
   }, 60_000);
 });

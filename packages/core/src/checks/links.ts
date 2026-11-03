@@ -45,6 +45,37 @@ type Classified =
 
 type HttpResult = { status: number } | { reason: string } | { disallowed: true };
 
+// Failures of the checker's own connection (proxy, TLS inspection, DNS), not evidence that the link is broken.
+const UNVERIFIED_REASONS = new Set(["timed out", "DNS lookup failed", "connection refused", "TLS error", "network error"]);
+
+// Called with (urls, timeoutMs). Runs in the page so requests use the browser's own network stack (system proxy,
+// Windows certificates). Same-origin only; redirects are not followed so a hop can never reach a sign-out URL.
+const BROWSER_PROBE_FN = `async function (urls, timeoutMs) {
+  async function probe(url, method) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    try {
+      var init = { method: method, redirect: "manual", credentials: "include", cache: "no-store", signal: ctrl.signal };
+      if (method === "GET") init.headers = { Range: "bytes=0-0" };
+      var res = await fetch(url, init);
+      return res.type === "opaqueredirect" ? 200 : res.status;
+    } catch (e) {
+      return ctrl.signal.aborted ? -1 : -2;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  var out = {};
+  for (var i = 0; i < urls.length; i += 6) {
+    await Promise.all(urls.slice(i, i + 6).map(async function (url) {
+      var status = await probe(url, "HEAD");
+      if (status !== -1 && (status < 0 || status >= 400)) status = await probe(url, "GET");
+      out[url] = status;
+    }));
+  }
+  return out;
+}`;
+
 interface Limits {
   maxLinks: number;
   maxUrls: number;
@@ -304,8 +335,8 @@ async function check(session: Session, transcript: TranscriptStep[], opts: Links
       let notStarted = 0;
       // Separate context so Set-Cookie on link responses never reaches the browser session.
       const api = await playwrightRequest.newContext({ storageState: await session.page.context().storageState() });
+      const budgetEnd = Date.now() + limits.totalTimeoutMs;
       try {
-        const budgetEnd = Date.now() + limits.totalTimeoutMs;
         await pool(toFetch, limits.concurrency, async (url) => {
           if (Date.now() >= budgetEnd) {
             notStarted++;
@@ -319,11 +350,26 @@ async function check(session: Session, transcript: TranscriptStep[], opts: Links
       if (notStarted > 0) {
         info(`Stopped checking links after ${limits.totalTimeoutMs / 1000} s; ${plural(notStarted, "URL")} not checked`);
       }
+      // Corporate proxies often block the checker but not the browser: re-check same-site links in the page.
+      const retry = [...results]
+        .filter(([url, r]) => "reason" in r && UNVERIFIED_REASONS.has(r.reason) && new URL(url).origin === pageUrl.origin)
+        .map(([url]) => url)
+        .slice(0, 60);
+      if (retry.length > 0 && Date.now() < budgetEnd) {
+        const probed = (await session.page.evaluate(
+          `(${BROWSER_PROBE_FN}).apply(null, ${JSON.stringify([retry, limits.requestTimeoutMs])})`,
+        )) as Record<string, unknown>;
+        for (const url of retry) {
+          const status = probed[url];
+          if (typeof status === "number" && status > 0) results.set(url, { status });
+        }
+      }
     }
   }
 
   const issues: Issue[] = [];
   const counts = { broken: 0, missing: 0, javascript: 0, rateLimited: 0, blocked: 0, signOut: 0, disallowed: 0, overflow: 0 };
+  const unverified = new Map<string, number>();
   const perUrl = new Map<string, number>();
   const add = (issue: Issue) => {
     if (issues.length < MAX_ISSUES) issues.push(issue);
@@ -382,6 +428,9 @@ async function check(session: Session, transcript: TranscriptStep[], opts: Links
       }
       // 206/416 are answers to the Range header, so the target exists.
       if (result.status < 400 || result.status === 416) continue;
+    } else if (UNVERIFIED_REASONS.has(result.reason)) {
+      unverified.set(result.reason, (unverified.get(result.reason) ?? 0) + 1);
+      continue;
     }
     counts.broken++;
     const seen = (perUrl.get(c.key) ?? 0) + 1;
@@ -410,6 +459,11 @@ async function check(session: Session, transcript: TranscriptStep[], opts: Links
   if (counts.blocked > 0) {
     const verb = counts.blocked === 1 ? "needs sign-in or was blocked" : "need sign-in or were blocked";
     info(`${plural(counts.blocked, "link")} ${verb} (HTTP 401/403)`);
+  }
+  if (unverified.size > 0) {
+    const total = [...unverified.values()].reduce((a, b) => a + b, 0);
+    const why = [...unverified].map(([reason, count]) => `${count} ${reason}`).join(", ");
+    info(`${plural(total, "link")} could not be checked from this computer (${why}); not reported as broken, check manually if needed`);
   }
   info(
     `${counts.broken} broken, ${plural(counts.missing, "missing in-page target")}, ${plural(counts.javascript, "javascript: link")}`,
