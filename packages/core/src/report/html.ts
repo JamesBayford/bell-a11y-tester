@@ -30,31 +30,50 @@ const REVIEW_SCRIPT = `(function () {
   var dataEl = document.getElementById("review-data");
   if (!dataEl) return;
   var data = JSON.parse(dataEl.textContent);
+  function load(k) { try { return JSON.parse(localStorage.getItem(k) || "{}") || {}; } catch (e) { return {}; } }
+  function store(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode: kept until the tab closes */ } }
   var key = "bell-a11y-review:" + data.runKey;
-  var state = {};
-  try { state = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (e) { state = {}; }
+  var acceptedKey = "bell-a11y-accepted:" + data.pageKey;
+  var state = load(key);
+  var accepted = load(acceptedKey);
   var status = document.getElementById("review-status");
   var hideBox = document.getElementById("hide-dismissed");
+  var showBox = document.getElementById("show-accepted");
   function dismissed(s) { return !!s && (s.verdict === "false-positive" || s.verdict === "fine"); }
   function reviewed(s) { return !!s && (!!s.verdict || !!(s.comment || "").trim()); }
-  function ids(el) { return el.getAttribute("data-issue").split(" "); }
+  function list(el, attr) { var v = el.getAttribute(attr); return v ? v.split(" ") : []; }
+  function ids(el) { return list(el, "data-issue"); }
+  function isAccepted(k) { return !!accepted[k]; }
+  function earlier(k) { return isAccepted(k) && accepted[k].runKey !== data.runKey; }
   function applyHide() {
-    var blocks = document.querySelectorAll(".issue");
+    var blocks = document.querySelectorAll(".issue, li[data-accept]");
+    var old = 0;
     for (var i = 0; i < blocks.length; i++) {
       var a = blocks[i];
-      var d = ids(a).every(function (id) { return dismissed(state[id]); });
+      var issueIds = ids(a);
+      var keys = list(a, "data-accept");
+      var d = issueIds.length > 0 && issueIds.every(function (id) { return dismissed(state[id]); });
+      var o = keys.length > 0 && keys.every(earlier);
+      if (o && a.tagName === "ARTICLE") old++;
       a.classList.toggle("dismissed", d);
-      a.hidden = hideBox.checked && d && !a.contains(document.activeElement);
+      a.hidden = !a.contains(document.activeElement) && ((!!hideBox && hideBox.checked && d) || (o && !(showBox && showBox.checked)));
     }
+    var buttons = document.querySelectorAll("button[data-accept]");
+    for (var j = 0; j < buttons.length; j++) {
+      buttons[j].setAttribute("aria-pressed", list(buttons[j], "data-accept").every(isAccepted) ? "true" : "false");
+    }
+    var count = document.getElementById("accepted-count");
+    if (count) count.textContent = old === 0 ? "" : old + (old === 1 ? " item" : " items") + " reviewed in earlier scans " + (showBox.checked ? "shown." : "hidden.");
   }
   function update() {
     var n = 0, d = 0;
     Object.keys(state).forEach(function (k) { if (reviewed(state[k])) n++; if (dismissed(state[k])) d++; });
-    document.getElementById("review-count").textContent = n + " reviewed, " + d + " dismissed";
+    var count = document.getElementById("review-count");
+    if (count) count.textContent = n + " reviewed, " + d + " dismissed";
     applyHide();
   }
   function save() {
-    try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) { /* private mode: reviews last until the tab closes */ }
+    store(key, state);
     update();
   }
   function set(targets, field, value) {
@@ -82,8 +101,25 @@ const REVIEW_SCRIPT = `(function () {
       ta.addEventListener("input", function () { set(targets, "comment", ta.value); });
     })(sets[i]);
   }
-  hideBox.addEventListener("change", applyHide);
-  document.getElementById("export-feedback").addEventListener("click", function () {
+  hideBox && hideBox.addEventListener("change", applyHide);
+  showBox && showBox.addEventListener("change", applyHide);
+  var acceptButtons = document.querySelectorAll("button[data-accept]");
+  for (var b = 0; b < acceptButtons.length; b++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        var keys = list(btn, "data-accept");
+        var all = keys.every(isAccepted);
+        keys.forEach(function (k) {
+          if (all) delete accepted[k];
+          else if (!isAccepted(k)) accepted[k] = { runKey: data.runKey, at: new Date().toISOString() };
+        });
+        store(acceptedKey, accepted);
+        applyHide();
+      });
+    })(acceptButtons[b]);
+  }
+  var exportButton = document.getElementById("export-feedback");
+  exportButton && exportButton.addEventListener("click", function () {
     var items = data.issues.filter(function (i) { return reviewed(state[i.issueNumber]); }).map(function (i) {
       var s = state[i.issueNumber];
       var out = { verdict: s.verdict || "none", comment: (s.comment || "").trim() };
@@ -110,7 +146,7 @@ const REVIEW_SCRIPT = `(function () {
 })();`;
 const REVIEW_SCRIPT_HASH = createHash("sha256").update(REVIEW_SCRIPT, "utf8").digest("base64");
 const CSP_BASE = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-const CSP = REVIEW_CONTROLS ? `${CSP_BASE}; script-src 'sha256-${REVIEW_SCRIPT_HASH}'` : CSP_BASE;
+const CSP = `${CSP_BASE}; script-src 'sha256-${REVIEW_SCRIPT_HASH}'`;
 
 const STATUS_LABEL: Record<CriterionStatus, string> = {
   fail: "Fail",
@@ -155,6 +191,10 @@ fieldset.review textarea{width:100%;box-sizing:border-box;min-height:3.5rem;font
 .review-bar button{font:inherit;padding:.35rem 1rem}
 .issue.dismissed{opacity:.6}
 .issue.dismissed:focus-within{opacity:1}
+button.accept{font:inherit;padding:.35rem 1rem;margin:.25rem 0 .75rem}
+button.accept[aria-pressed=true]{background:#e6f4ea;color:#0d5223;border:2px solid #0d5223}
+.issue-group details{margin:.5rem 0}
+.issue-group summary{cursor:pointer;font-weight:600;padding:.25rem 0}
 `;
 
 class Safe {
@@ -202,6 +242,14 @@ function link(url: string | undefined, text: Part): Safe {
 }
 
 const issueAnchor = (index: number): string => `#issue-${index + 1}`;
+
+// Stable across scans of the same page; includes the wording so a changed heading list or alt text comes back for review.
+const acceptKey = (r: ReportIssue): string =>
+  createHash("sha256").update(`${r.issue.fingerprint}\n${r.issue.message}\n${r.issue.actual ?? ""}`, "utf8").digest("hex").slice(0, 16);
+
+function acceptButton(keys: readonly string[], label: string): Safe {
+  return html`<button type="button" class="accept" data-accept="${keys.join(" ")}" aria-pressed="false">${label}</button>`;
+}
 
 function renderMeta(model: ReportModel): Safe {
   const m = model.meta;
@@ -251,10 +299,16 @@ function renderReview(model: ReportModel): Safe {
     const r = model.issues[i];
     if (r === undefined) return html``;
     const selector = r.issue.element?.selector;
-    return html`<li><a href="${issueAnchor(i)}">Issue ${i + 1}: ${r.ruleTitle}</a>${selector !== undefined && html` <code>${selector}</code>`}</li>`;
+    return html`<li data-accept="${acceptKey(r)}"><a href="${issueAnchor(i)}">Issue ${i + 1}: ${r.ruleTitle}</a>${selector !== undefined && html` <code>${selector}</code>`}</li>`;
   });
   return html`<section aria-labelledby="review-h"><h2 id="review-h">Needs manual review (${model.needsReview.length})</h2>
-${items.length === 0 ? html`<p>None.</p>` : html`<ul>${items}</ul>`}</section>`;
+${
+  items.length === 0
+    ? html`<p>None.</p>`
+    : html`<p>When you have checked an item and it is fine, choose "Reviewed and fine" on it. It will be hidden in later scans of this page in this browser.</p>
+<p><label><input type="checkbox" id="show-accepted"> Show items reviewed in earlier scans</label> <span id="accepted-count" role="status"></span></p>
+<ul>${items}</ul>`
+}</section>`;
 }
 
 function countCell(model: ReportModel, row: CriterionRow, outcome: Outcome, count: number): Safe {
@@ -285,12 +339,11 @@ const VERDICTS: [string, string][] = [
   ["fine", "Fine after manual review"],
 ];
 
-function renderReviewControls(ids: readonly number[], legend: string): Safe {
-  const key = ids.length === 1 ? String(ids[0]) : `g${ids[0]}`;
-  return html`<fieldset class="review" data-issue="${ids.join(" ")}"><legend>${legend}</legend>
-${VERDICTS.map(([value, label]) => html`<label><input type="radio" name="review-${key}" value="${value}"> ${label}</label>`)}
-<label for="review-${key}-comment">Why? (especially for false positives)</label>
-<textarea id="review-${key}-comment"></textarea></fieldset>`;
+function renderReviewControls(n: number): Safe {
+  return html`<fieldset class="review" data-issue="${n}"><legend>Your review of issue ${n}</legend>
+${VERDICTS.map(([value, label]) => html`<label><input type="radio" name="review-${n}" value="${value}"> ${label}</label>`)}
+<label for="review-${n}-comment">Why? (especially for false positives)</label>
+<textarea id="review-${n}-comment"></textarea></fieldset>`;
 }
 
 function renderReviewBar(model: ReportModel): Safe {
@@ -329,6 +382,7 @@ function reviewData(model: ReportModel, feedbackName: string): string {
   const m = model.meta;
   const data = {
     runKey: `${m.startedAt}|${redactUrl(m.url)}`,
+    pageKey: `${redactUrl(m.url)}|${m.scope ?? ""}`,
     fileName: `bell-a11y-feedback-${feedbackName}.json`,
     meta: {
       schema: 1,
@@ -352,17 +406,18 @@ const feedbackSlug = (name: string | undefined, startedAt: string): string => {
   return slug === "" ? "report" : slug;
 };
 
-function renderIssue(model: ReportModel, r: ReportIssue, index: number, shots: ReadonlyMap<string, Uint8Array> | undefined): Safe {
+function renderIssue(model: ReportModel, r: ReportIssue, index: number, shots: ReadonlyMap<string, Uint8Array> | undefined, level: 3 | 4 = 3): Safe {
   const { issue } = r;
   const n = index + 1;
+  const needsReview = issue.outcome === "needs-review";
   const selector = issue.element?.selector;
   const shot = issue.screenshotPath === undefined ? undefined : shots?.get(issue.screenshotPath);
   const transcript = model.checks.find((c) => c.checkId === issue.checkId)?.transcript ?? [];
   const steps = issue.transcriptRefs.map((ref) => transcript[ref]).filter((s): s is TranscriptStep => s !== undefined);
   const field = (label: string, value: Part) => html`<dt>${label}</dt><dd>${value}</dd>`;
   const alt = selector === undefined ? "Screenshot of the page" : `Screenshot highlighting ${selector}`;
-  return html`<article class="issue" id="issue-${n}" data-issue="${n}" aria-labelledby="issue-${n}-h">
-<h3 id="issue-${n}-h">Issue ${n}: ${r.ruleTitle}</h3>
+  return html`<article class="issue" id="issue-${n}" data-issue="${n}"${needsReview && html` data-accept="${acceptKey(r)}"`} aria-labelledby="issue-${n}-h">
+<h${level} id="issue-${n}-h">Issue ${n}: ${r.ruleTitle}</h${level}>
 <p><span class="badge outcome-${issue.outcome}">${OUTCOME_LABEL[issue.outcome]}</span> <span class="badge">Severity: ${SEVERITY_LABEL[r.severity]}</span>${r.history !== undefined && html` <span class="badge">${HISTORY_LABEL[r.history]}</span>`}</p>
 <dl>
 ${field("Message", issue.message)}
@@ -378,38 +433,30 @@ ${issue.stepsToReproduce.length > 0 && field("Steps to reproduce", html`<ol>${is
 ${steps.length > 0 && field("Screen reader transcript", html`<ol>${steps.map(renderTranscriptStep)}</ol>`)}
 ${r.alsoReportedBy.length > 0 && field("Also reported by", html`<ul>${r.alsoReportedBy.map((m) => html`<li>${m.ruleId} (${m.checkId} check)</li>`)}</ul>`)}
 ${issue.helpUrl !== undefined && field("More information", link(issue.helpUrl, issue.helpUrl))}
-</dl>${REVIEW_CONTROLS && renderReviewControls([n], `Your review of issue ${n}`)}</article>`;
+</dl>${needsReview && acceptButton([acceptKey(r)], "Reviewed and fine: hide in later scans")}${REVIEW_CONTROLS && renderReviewControls(n)}</article>`;
 }
 
-// Contrast results are numerous and alike, so each outcome gets one table instead of a card per element.
+// Contrast results are numerous and alike, so each outcome is collapsed into one expandable section of full cards.
 const GROUPED_RULE = "axe/color-contrast";
 
-function renderContrastGroup(model: ReportModel, indexes: readonly number[]): Safe {
-  const first = model.issues[indexes[0] ?? -1];
+function renderContrastGroup(model: ReportModel, indexes: readonly number[], shots: ReadonlyMap<string, Uint8Array> | undefined): Safe {
+  const reports = indexes.map((i) => model.issues[i]).filter((r): r is ReportIssue => r !== undefined);
+  const first = reports[0];
   if (first === undefined) return html``;
-  const nums = indexes.map((i) => i + 1);
-  const { issue } = first;
-  const id = `contrast-${issue.outcome}`;
-  const rows = indexes.map((i) => {
-    const r = model.issues[i];
-    if (r === undefined) return html``;
-    const el = r.issue.element;
-    return html`<tr id="issue-${i + 1}"><th scope="row">Issue ${i + 1}${r.history !== undefined && html` (${HISTORY_LABEL[r.history]})`}</th><td>${el !== undefined && html`<code>${el.selector}</code><pre><code>${el.html}</code></pre>`}</td><td>${r.issue.actual ?? ""}</td></tr>`;
-  });
-  const field = (label: string, value: Part) => html`<dt>${label}</dt><dd>${value}</dd>`;
-  return html`<div class="issue issue-group" data-issue="${nums.join(" ")}" role="group" aria-labelledby="${id}-h">
-<h3 id="${id}-h">Colour contrast: ${OUTCOME_LABEL[issue.outcome]} (${indexes.length} ${indexes.length === 1 ? "element" : "elements"})</h3>
-<p><span class="badge outcome-${issue.outcome}">${OUTCOME_LABEL[issue.outcome]}</span> <span class="badge">Severity: ${SEVERITY_LABEL[first.severity]}</span></p>
-<dl>
-${field("Message", issue.message)}
-${first.fix !== "" && field("How to fix", first.fix)}
-${field("Criteria", html`<ul>${first.criteria.map((c) => html`<li>${link(c.understandingUrl, `${c.sc} ${c.name} (Level ${c.level})`)}</li>`)}</ul>`)}
-${issue.helpUrl !== undefined && field("More information", link(issue.helpUrl, issue.helpUrl))}
-</dl>
-<table><caption>Elements with ${issue.outcome === "fail" ? "insufficient" : "uncertain"} colour contrast</caption>
-<thead><tr><th scope="col">Issue</th><th scope="col">Element</th><th scope="col">What axe found</th></tr></thead>
-<tbody>${rows}</tbody></table>
-${REVIEW_CONTROLS && renderReviewControls(nums, `Your review of these ${indexes.length} colour contrast results`)}</div>`;
+  const { outcome } = first.issue;
+  const id = `contrast-${outcome}`;
+  const count = `${indexes.length} ${indexes.length === 1 ? "element" : "elements"}`;
+  return html`<section class="issue issue-group" data-issue="${indexes.map((i) => i + 1).join(" ")}"${outcome === "needs-review" && html` data-accept="${reports.map(acceptKey).join(" ")}"`} aria-labelledby="${id}-h">
+<h3 id="${id}-h">Colour contrast: ${OUTCOME_LABEL[outcome]} (${count})</h3>
+<p><span class="badge outcome-${outcome}">${OUTCOME_LABEL[outcome]}</span> <span class="badge">Severity: ${SEVERITY_LABEL[first.severity]}</span></p>
+${first.fix !== "" && html`<p>${first.fix}</p>`}
+${outcome === "needs-review" && acceptButton(reports.map(acceptKey), `All ${count} reviewed and fine: hide in later scans`)}
+<details><summary>Show the ${count}</summary>
+${indexes.map((i) => {
+  const r = model.issues[i];
+  return r === undefined ? html`` : renderIssue(model, r, i, shots, 4);
+})}
+</details></section>`;
 }
 
 function renderIssues(model: ReportModel, shots: ReadonlyMap<string, Uint8Array> | undefined): Safe {
@@ -424,7 +471,7 @@ function renderIssues(model: ReportModel, shots: ReadonlyMap<string, Uint8Array>
   const blocks = model.issues.map((r, i) => {
     if (r.issue.ruleId !== GROUPED_RULE) return renderIssue(model, r, i, shots);
     const group = groups.get(r.issue.outcome) ?? [];
-    return group[0] === i ? renderContrastGroup(model, group) : html``;
+    return group[0] === i ? renderContrastGroup(model, group, shots) : html``;
   });
   return html`<section aria-labelledby="issues-h"><h2 id="issues-h">Issues (${model.issues.length})</h2>
 ${model.issues.length === 0 ? html`<p>No issues found by automated checks.</p>` : blocks}</section>`;
@@ -461,7 +508,6 @@ ${renderCriteria(model)}
 ${renderIssues(model, opts.screenshots)}
 ${renderFixed(model)}
 </main>${
-    REVIEW_CONTROLS &&
     model.issues.length > 0 &&
     html`
 <script type="application/json" id="review-data">${new Safe(reviewData(model, feedbackSlug(opts.feedbackName, model.meta.startedAt)))}</script>

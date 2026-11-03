@@ -156,16 +156,20 @@ function xssModel() {
   return model;
 }
 
-function contrastModel() {
+function contrastModel(startedAt = "2026-10-01T00:00:00.000Z") {
   const contrast = (selector: string, outcome: Issue["outcome"]): Issue =>
     makeIssueFromRule(
       { id: "axe/color-contrast", checkId: "axe", title: "t", outcome, severity: "serious", wcag: ["1.4.3"], fix: "f" },
       { message: "Elements must meet minimum color contrast ratio thresholds", element: el(selector), actual: "Element has insufficient color contrast of 2.1", stepsToReproduce: ["Open the page"], transcriptRefs: [] },
     );
   return buildReportModel(
-    makeRun([
-      result("axe", [contrast("#x", "fail"), axeIssue("button-name", "#b"), contrast("#y", "fail"), contrast("#z", "needs-review")]),
-    ]),
+    makeRun(
+      [
+        result("axe", [contrast("#x", "fail"), axeIssue("button-name", "#b"), contrast("#y", "fail"), contrast("#z", "needs-review")]),
+        result("tabOrder", [issue("focus-order-visual-mismatch", "#c")]),
+      ],
+      { startedAt },
+    ),
   );
 }
 
@@ -259,7 +263,7 @@ describe("renderReportHtml", () => {
     expect(html).toContain("<li>Action: Tab. Heard: button. Expected: a name. Result: Not as expected.</li>");
     expect(html).toContain("<pre><code>&lt;button&gt;&lt;/button&gt;</code></pre>");
     expect(html).toContain('<h2 id="review-h">Needs manual review (1)</h2>');
-    expect(html).toMatch(/<li><a href="#issue-\d+">Issue \d+: Confirm focus order matches visual order<\/a> <code>#c<\/code><\/li>/);
+    expect(html).toMatch(/<li data-accept="[0-9a-f]{16}"><a href="#issue-\d+">Issue \d+: Confirm focus order matches visual order<\/a> <code>#c<\/code><\/li>/);
   });
 
   it("is deterministic", () => {
@@ -410,32 +414,60 @@ describe("writeReport", () => {
     await expect(writeReport(sampleModel(), "relative/out")).rejects.toThrow("outDir must be an absolute path");
   });
 
-  it("groups colour contrast results into one table per outcome with one review control (feedback: contrast takes a lot of room)", async () => {
-    const outDir = path.join(tmp, "contrast");
+  it("collapses colour contrast results into an expandable section of full issue cards per outcome (feedback round 2)", async () => {
     const model = contrastModel();
     const html = renderReportHtml(model);
-    expect(count(html, '<article class="issue"')).toBe(1);
+    expect(count(html, '<article class="issue"')).toBe(5);
+    expect(count(html, "<details>")).toBe(2);
     expect(html).toContain("Colour contrast: Fail (2 elements)");
-    expect(html).toContain("Colour contrast: Needs manual review (1 element)");
-    expect(count(html, "<h3 ")).toBe(3);
-    for (const n of [1, 2, 3, 4]) expect(html).toContain(`id="issue-${n}"`);
+    expect(html).toContain("<summary>Show the 1 element</summary>");
+    expect(count(html, "<h4 ")).toBe(3);
+    for (const n of [1, 2, 3, 4, 5]) expect(html).toContain(`id="issue-${n}"`);
 
-    const file = await writeReport(model, outDir);
+    const file = await writeReport(model, path.join(tmp, "contrast"));
     const browser = await chromium.launch();
     try {
-      const page = await browser.newPage({ acceptDownloads: true });
+      const page = await browser.newPage();
       await page.goto(pathToFileURL(file).href);
-      await page.getByRole("group", { name: "Your review of these 2 colour contrast results" }).getByLabel("Fine after manual review").check();
-      expect(await page.locator("#review-count").textContent()).toBe("2 reviewed, 2 dismissed");
-      await page.getByLabel("Hide dismissed issues (false positives and fine after review)").check();
-      expect(await page.getByRole("heading", { name: "Colour contrast: Fail (2 elements)" }).isHidden()).toBe(true);
-      expect(await page.getByRole("heading", { name: "Colour contrast: Needs manual review (1 element)" }).isVisible()).toBe(true);
-      const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export feedback" }).click()]);
-      const exported = JSON.parse(await readFile((await download.path()) ?? "", "utf8")) as { items: { ruleId: string; verdict: string }[] };
-      expect(exported.items.map((i) => [i.ruleId, i.verdict])).toEqual([
-        ["axe/color-contrast", "fine"],
-        ["axe/color-contrast", "fine"],
-      ]);
+      const card = page.getByRole("heading", { name: /Issue \d+: help color-contrast|Issue \d+: Elements must meet/ }).first();
+      expect(await card.isVisible()).toBe(false);
+      await page.getByText("Show the 2 elements").click();
+      expect(await card.isVisible()).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  it("hides needs-review items marked 'Reviewed and fine' in later scans of the same page only (feedback round 2)", async () => {
+    const first = await writeReport(contrastModel(), path.join(tmp, "scan-1"));
+    const second = await writeReport(contrastModel("2026-10-02T00:00:00.000Z"), path.join(tmp, "scan-2"));
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.goto(pathToFileURL(first).href);
+      const visual = page.getByRole("article", { name: /Confirm focus order matches visual order/ });
+      await visual.getByRole("button", { name: "Reviewed and fine: hide in later scans" }).click();
+      await page.getByRole("button", { name: "All 1 element reviewed and fine: hide in later scans" }).click();
+      await page.reload();
+      expect(await visual.isVisible()).toBe(true);
+      expect(await visual.getByRole("button", { name: "Reviewed and fine: hide in later scans" }).getAttribute("aria-pressed")).toBe("true");
+
+      await page.goto(pathToFileURL(second).href);
+      expect(await visual.isHidden()).toBe(true);
+      expect(await page.getByRole("heading", { name: "Colour contrast: Needs manual review (1 element)" }).isHidden()).toBe(true);
+      expect(await page.getByRole("heading", { name: "Colour contrast: Fail (2 elements)" }).isVisible()).toBe(true);
+      expect(await page.locator("#review-h ~ ul li:visible").count()).toBe(0);
+      expect(await page.locator("#accepted-count").textContent()).toBe("2 items reviewed in earlier scans hidden.");
+      await page.getByLabel("Show items reviewed in earlier scans").check();
+      expect(await visual.isVisible()).toBe(true);
+
+      // Un-marking brings it back for later scans.
+      await visual.getByRole("button", { name: "Reviewed and fine: hide in later scans" }).click();
+      await page.getByLabel("Show items reviewed in earlier scans").uncheck();
+      expect(await visual.isVisible()).toBe(true);
+      expect(errors).toEqual([]);
     } finally {
       await browser.close();
     }
