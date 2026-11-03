@@ -256,4 +256,9 @@ export const NVDA_SYMBOLS: Readonly<Record<string, string>> = {
   "®": "registered",
   "™": "trademark",
   "©": "copyright",
+  "#": "number",
+  "=": "equals",
+  // Unicode names, verified live on NVDA 2026.2.
+  "▼": "filled down-pointing triangle",
+  "▲": "filled up-pointing triangle",
 };

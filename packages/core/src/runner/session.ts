@@ -314,7 +314,9 @@ const FOCUS_STATE_FN = `function (scopeSel, sentinelTag, prevId) {
       }
     }
     // A transition may not have reached the focused value, and a hover style may match it.
-    return hidden || moving || hovered ? "unknown" : "none";
+    // Storybook's pseudo-states addon (pseudo-focus*, pseudo-focus-visible-all) forces focus styles at rest.
+    var forcedFocus = el.closest('[class*="pseudo-focus"]') !== null;
+    return hidden || moving || hovered || forcedFocus ? "unknown" : "none";
   }
   function docRect(n) {
     var box = n.getBoundingClientRect();

@@ -724,6 +724,18 @@ describe("Session", () => {
     });
   });
 
+  it("a button inside a Storybook pseudo-states focus card is an unknown focus indicator, not none", async () => {
+    await withSession(opts(), async (s) => {
+      await s.page.setContent(
+        '<!doctype html><html lang="en"><body><style>.pseudo-focus-visible-all button { outline: none; box-shadow: 0 0 0 2px #000; }</style>' +
+          `<div class="stateCard pseudo-focus-visible-all">${BTN}</div></body></html>`,
+      );
+      await s.captureFocusBaseline();
+      await s.page.keyboard.press("Tab");
+      expect(await s.focusState()).toMatchObject({ selector: "#t", indicator: "unknown" });
+    });
+  });
+
   it("a block inserted above the element after captureFocusBaseline does not read as a focus indicator", async () => {
     await withSession(opts(), async (s) => {
       await s.page.setContent(

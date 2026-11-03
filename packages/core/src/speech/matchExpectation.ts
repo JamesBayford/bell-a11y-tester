@@ -73,21 +73,30 @@ const hasKind = (token: Token | undefined, kind: NvdaPiece["kind"]): boolean =>
 // A run made only of vocab words (e.g. "Required") is the name only if no free text is left elsewhere.
 // Spaces are ignored because NVDA's builtin dictionary splits words ("iPhone" -> "i Phone", "A11y" -> "A 11y").
 // Commas are ignored because NVDA splits a name made of several text nodes ("Plans, Manage your account").
-function findNameRun(tokens: Token[], want: string): [number, number] | undefined {
-  const wantKey = want.replace(/[\s,]+/g, "");
+// Other punctuation is ignored because NVDA's default level silences it ("—", "-", "…").
+// Returns every occurrence: a name can be spoken twice ("Plans, region, Plans, heading, level 2").
+const nameKey = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, "");
+
+function findNameRuns(tokens: Token[], want: string): [number, number][] {
+  const wantKey = nameKey(want);
+  if (wantKey === "") return [];
+  const runs: [number, number][] = [];
   let vocabOnly: [number, number] | undefined;
   for (let i = 0; i < tokens.length; i++) {
     for (let j = i + 1; j <= tokens.length; j++) {
       const run = tokens.slice(i, j);
-      const key = run.map((t) => normalizeText(t.text)).join("").replace(/[\s,]+/g, "");
+      const key = nameKey(run.map((t) => normalizeText(t.text)).join(""));
       if (key.length > wantKey.length) break;
       if (key !== wantKey) continue;
-      if (run.some((t) => t.pieces === null)) return [i, j];
+      if (run.some((t) => t.pieces === null)) {
+        runs.push([i, j]);
+        break;
+      }
       const rest = [...tokens.slice(0, i), ...tokens.slice(j)];
       if (vocabOnly === undefined && rest.every((t) => t.pieces !== null)) vocabOnly = [i, j];
     }
   }
-  return vocabOnly;
+  return runs.length > 0 ? runs : vocabOnly === undefined ? [] : [vocabOnly];
 }
 
 // NVDA speaks states right after the role (before it for links), so that role wins when several role words appear.
@@ -218,19 +227,24 @@ function announcementBlock(tokens: Token[], [i, j]: [number, number], wantRole: 
 
 export function matchExpectation(phrase: string, expected: SpeechExpectation): ExpectationResult {
   const tokens: Token[] = splitNvdaPhrase(phrase).map((text) => ({ text, pieces: classifyNvdaToken(text) }));
-  const mismatches: ExpectationMismatch[] = [];
-  let resolved = resolve(tokens);
-
   const wantName = expected.name === undefined ? "" : normalizeName(expected.name);
-  if (wantName !== "") {
-    const run = findNameRun(tokens, wantName);
-    if (run === undefined) {
-      mismatches.push({ field: "name", expected: expected.name ?? "", actual: resolved.texts.join(", ") || NONE });
-    } else {
-      resolved = resolve(announcementBlock(tokens, run, expected.role?.toLowerCase().trim()));
-    }
+  if (wantName === "") return check(resolve(tokens), expected, []);
+  const runs = findNameRuns(tokens, wantName);
+  if (runs.length === 0) {
+    const nameMiss = { field: "name" as const, expected: expected.name ?? "", actual: resolve(tokens).texts.join(", ") || NONE };
+    return check(resolve(tokens), expected, [nameMiss]);
   }
+  const wantRole = expected.role?.toLowerCase().trim();
+  let best: ExpectationResult | undefined;
+  for (const run of runs) {
+    const result = check(resolve(announcementBlock(tokens, run, wantRole)), expected, []);
+    if (result.ok) return result;
+    if (best === undefined || result.mismatches.length < best.mismatches.length) best = result;
+  }
+  return best as ExpectationResult;
+}
 
+function check(resolved: Resolved, expected: SpeechExpectation, mismatches: ExpectationMismatch[]): ExpectationResult {
   if (expected.role !== undefined) {
     const want = expected.role.toLowerCase().trim();
     const labels = ARIA_ROLE_TO_NVDA_LABELS[want] ?? [];

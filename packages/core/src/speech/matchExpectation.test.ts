@@ -226,6 +226,45 @@ describe("matchExpectation: symbols NVDA speaks as words", () => {
       matchExpectation("To get missing image descriptions, open the context menu., Unlabeled graphic", { role: "img" }).ok,
     ).toBe(true);
   });
+
+  // Live NVDA 2026.2, Storybook button matrix and carousel stories.
+  it("maps #, = and filled triangles to NVDA's words", () => {
+    expect(matchExpectation("clickable, number 1 Click me, heading, level 2", { name: "#1 Click me", role: "heading", level: 2 }).ok).toBe(true);
+    expect(matchExpectation("clickable, number 1 Add mobility, button", { name: "#1 Add mobility", role: "button" }).ok).toBe(true);
+    expect(
+      matchExpectation("clickable, filled down-pointing triangle variant equals primary, button, expanded", {
+        name: "▼ variant = primary",
+        role: "button",
+        states: ["expanded"],
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("ignores punctuation NVDA does not speak (dashes, ellipses)", () => {
+    expect(
+      matchExpectation("filled down-pointing triangle Interactive States inverted, button", { name: "▼ Interactive States — inverted", role: "button" }).ok,
+    ).toBe(true);
+    expect(matchExpectation("Wistful..., heading, level 3", { name: "Wistful...", role: "heading", level: 3 }).ok).toBe(true);
+  });
+});
+
+describe("matchExpectation: a name spoken more than once", () => {
+  it("uses the occurrence that carries the expected role (region label then heading)", () => {
+    const phrase = "clickable, Our best plans, region, Our best plans, heading, level 2";
+    expect(matchExpectation(phrase, { name: "Our best plans", role: "heading", level: 2 })).toEqual({ ok: true, mismatches: [] });
+    expect(matchExpectation(phrase, { name: "Our best plans", role: "region" }).ok).toBe(true);
+  });
+
+  it("tab panel label before a heading inside it (live tabs story)", () => {
+    const phrase = "Wistful, property page, Wistful..., heading, level 3";
+    expect(matchExpectation(phrase, { name: "Wistful...", role: "heading", level: 3 }).ok).toBe(true);
+  });
+
+  it("still fails when no occurrence has the role, reporting the closest one", () => {
+    const result = matchExpectation("Plans, region, Plans, link", { name: "Plans", role: "heading" });
+    expect(result.ok).toBe(false);
+    expect(result.mismatches.map((m) => m.field)).toEqual(["role"]);
+  });
 });
 
 describe("matchExpectation: senior review probe table", () => {
