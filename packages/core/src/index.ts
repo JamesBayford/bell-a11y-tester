@@ -29,4 +29,6 @@ export * from "./speech/nvdaVocab.en.js";
 export * from "./speech/parseNvda.js";
 export * from "./standards/wcag21.js";
 export * from "./types.js";
+export * from "./util/redactText.js";
 export * from "./util/redactUrl.js";
+export * from "./util/runFolder.js";

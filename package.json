@@ -9,8 +9,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -b packages/core packages/cli",
-    "typecheck": "tsc -b packages/core && tsc -p packages/cli --noEmit && tsc -p tsconfig.test.json",
+    "build": "tsc -b packages/core packages/cli packages/host",
+    "typecheck": "tsc -b packages/core && tsc -p packages/cli --noEmit && tsc -p packages/host --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "test": "vitest run",
     "test:nvda": "vitest run --config vitest.nvda.config.ts",

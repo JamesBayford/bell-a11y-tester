@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bell A11y Tester</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <h1>Bell A11y Tester</h1>
+    <p class="page"><span class="label">Page:</span> <span id="page-url">…</span></p>
+
+    <form id="setup">
+      <fieldset>
+        <legend>Checks to run</legend>
+        <div id="checks"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Test as</legend>
+        <label><input type="radio" name="mode" value="auto" checked> Automatic (Storybook stories as components)</label>
+        <label><input type="radio" name="mode" value="component"> Component (skip page rules such as missing h1 or main)</label>
+        <label><input type="radio" name="mode" value="page"> Full page</label>
+      </fieldset>
+
+      <div class="field">
+        <label><input type="checkbox" id="submit-forms" aria-describedby="submit-forms-help"> Submit forms to test error messages</label>
+        <p id="submit-forms-help" class="help">Presses each form's submit button. Requests other than page loads are blocked, but use this only on test environments.</p>
+      </div>
+
+      <div class="field">
+        <label for="scope">Only test this part of the page (optional CSS selector)</label>
+        <input id="scope" type="text" spellcheck="false" autocomplete="off" placeholder="#main-content">
+      </div>
+
+      <div class="field">
+        <label for="tester">Tester name (shown in the report)</label>
+        <input id="tester" type="text" autocomplete="name">
+      </div>
+
+      <p class="help">While the test runs, a separate browser window opens and NVDA starts. Don't use the keyboard or mouse until it finishes.</p>
+      <button type="submit" id="start">Test this page</button>
+    </form>
+
+    <section id="status" aria-labelledby="status-heading" hidden>
+      <h2 id="status-heading">Test status</h2>
+      <p id="status-text" role="status"></p>
+      <ul id="progress"></ul>
+      <div id="result-actions" hidden>
+        <button type="button" id="open-report">Open report</button>
+        <button type="button" id="new-test">New test</button>
+      </div>
+      <p id="report-path" class="help" hidden></p>
+    </section>
+  </main>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "@bell-a11y/host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@bell-a11y/core": "*"
+  }
+}

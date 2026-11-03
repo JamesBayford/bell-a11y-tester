@@ -5,4 +5,10 @@ export default tseslint.config(
   { ignores: ["**/dist/", "**/node_modules/", "**/coverage/"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    files: ["packages/extension/**/*.js"],
+    languageOptions: {
+      globals: { chrome: "readonly", document: "readonly", crypto: "readonly" },
+    },
+  },
 );
