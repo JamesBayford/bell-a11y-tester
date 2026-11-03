@@ -66,6 +66,9 @@ class FakeDriver implements ScreenReaderDriver {
   async previous(): Promise<string[]> {
     throw new Error("unexpected previous()");
   }
+  async listen(): Promise<string[]> {
+    return [];
+  }
   async spokenLog() {
     return [];
   }

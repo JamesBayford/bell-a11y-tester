@@ -8,6 +8,8 @@ export interface WidgetDriverOptions {
   focusModeRoles?: ReadonlySet<string>;
   /** Replaces the simulated speech for a key; undefined keeps it. */
   speech?: (key: string, simulated: string) => string[] | undefined;
+  /** Speech only listen() hears; the fake replaces it on every press, the real NvdaDriver keeps everything since the last press. */
+  late?: (key: string, simulated: string) => string[] | undefined;
   failOn?: string;
   /** failOn throws only the first time. */
   failOnce?: boolean;
@@ -75,6 +77,8 @@ export class WidgetDriver implements ScreenReaderDriver {
   focusCalls = 0;
   waits = 0;
   exitFocusCalls = 0;
+  listens = 0;
+  private pendingLate: string[] = [];
   private failed = false;
   constructor(private readonly opts: WidgetDriverOptions = {}) {}
   async start() {}
@@ -102,7 +106,12 @@ export class WidgetDriver implements ScreenReaderDriver {
     const focusMode = this.opts.focusModeRoles?.has(before.role) === true;
     if (!this.opts.swallow?.has(key) || focusMode) await this.page.keyboard.press(key);
     const simulated = (await describeFocus(this.page)).speech;
+    this.pendingLate = this.opts.late?.(key, simulated) ?? [];
     return this.opts.speech?.(key, simulated) ?? (simulated === "" ? [] : [simulated]);
+  }
+  async listen() {
+    this.listens++;
+    return this.pendingLate.splice(0);
   }
   async next() {
     return [];

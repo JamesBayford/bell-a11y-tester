@@ -31,6 +31,7 @@ import {
   firstLine,
   type Found,
   guardedProbe,
+  LATE_SPEECH_BUDGET_MS,
   OPEN_PAGE,
   safe,
   says,
@@ -38,6 +39,7 @@ import {
   SIDE_EFFECT_NAME,
   sleep,
   speech,
+  withLateSpeech,
 } from "./widgetsShared.js";
 import { findTogglesAndRadios, MAX_RADIO_GROUPS, MAX_TOGGLES, probeRadioGroups, probeToggles } from "./widgetsToggles.js";
 
@@ -245,7 +247,7 @@ async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
       return !after.focused;
     }
 
-    const spoken = speech(phrases);
+    let spoken = speech(phrases);
     if (stateChanged(before, after) && !after.focused) {
       // NVDA reads the newly focused element, not the control's state.
       push({ action: `${key} on "${name}"`, spoken, element, result: "info" });
@@ -260,6 +262,10 @@ async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
     let finding: { message: string; expected: string; actual: string; heard: string } | undefined;
     if (stateChanged(before, after)) {
       expected = `"${word}" announced`;
+      if (want !== null) {
+        phrases = await withLateSpeech(ctx, phrases, (p) => says(p, want));
+        spoken = speech(phrases);
+      }
       if (want !== null && !says(phrases, want)) {
         finding = {
           message: `NVDA did not say "${word}" after ${key} on "${name}".`,
@@ -327,11 +333,13 @@ async function probeTablist(ctx: Ctx, list: TabList): Promise<void> {
     if (list.selectedBy === null) {
       push({ action: focusAction, spoken: speech(focus.spoken), element: tabRef, result: "info" });
     } else {
-      const ok = says(focus.spoken, TAB_SELECTED_STATE);
-      const spoken = speech(focus.spoken);
+      const byClass = list.selectedBy === "class";
+      // A class-only selection has no state for NVDA to say late.
+      const heard = byClass ? focus.spoken : await withLateSpeech(ctx, focus.spoken, (p) => says(p, TAB_SELECTED_STATE));
+      const ok = says(heard, TAB_SELECTED_STATE);
+      const spoken = speech(heard);
       const index = push({ action: focusAction, spoken, element: tabRef, expected: '"selected" announced', result: ok ? "pass" : "fail" });
       if (!ok) {
-        const byClass = list.selectedBy === "class";
         issues.push(
           makeIssue("tabs-selected-not-announced", {
             message: byClass
@@ -397,8 +405,9 @@ async function probeTablist(ctx: Ctx, list: TabList): Promise<void> {
     const movedRef = ctx.ref(moved);
     const movedName = ctx.name(moved);
     const autoSelected = now.selected[now.index] === true;
-    const ok = !autoSelected || says(phrases, TAB_SELECTED_STATE);
-    const spoken = speech(phrases);
+    const heard = autoSelected ? await withLateSpeech(ctx, phrases, (p) => says(p, TAB_SELECTED_STATE)) : phrases;
+    const ok = !autoSelected || says(heard, TAB_SELECTED_STATE);
+    const spoken = speech(heard);
     const index = push({
       action,
       spoken,
@@ -424,7 +433,12 @@ async function probeTablist(ctx: Ctx, list: TabList): Promise<void> {
   });
 }
 
-async function check(session: Session, transcript: TranscriptStep[], dialogTriggers: readonly string[]): Promise<Issue[]> {
+async function check(
+  session: Session,
+  transcript: TranscriptStep[],
+  dialogTriggers: readonly string[],
+  lateSpeechBudgetMs: number,
+): Promise<Issue[]> {
   const { page, scope } = session;
   const push = (step: Omit<TranscriptStep, "index" | "checkId">) => {
     const index = transcript.length;
@@ -512,7 +526,7 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
   try {
     // One guard for probes and the final reload, so delayed requests from the last probe stay blocked.
     await withInteractionGuard(page, async (guard) => {
-      const ctx: Ctx = { session, guard, original, push, issues, ref, name };
+      const ctx: Ctx = { session, guard, original, push, issues, ref, name, lateBudget: { leftMs: lateSpeechBudgetMs, noted: false } };
       try {
         for (const d of disclosures.slice(0, MAX_DISCLOSURES)) await probeDisclosure(ctx, d);
         for (const l of tablists.slice(0, MAX_TABLISTS)) await probeTablist(ctx, l);
@@ -540,10 +554,13 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
  * Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5), opens dialogs, menus, comboboxes and listbox buttons,
  * toggles checkboxes, switches and toggle buttons and moves radio selections (max 5 each), then reloads the page.
  */
-export async function runWidgetsCheck(session: Session, opts: { dialogTriggers?: readonly string[] } = {}): Promise<CheckResult> {
+export async function runWidgetsCheck(
+  session: Session,
+  opts: { dialogTriggers?: readonly string[]; /** Tests only. */ lateSpeechBudgetMs?: number } = {},
+): Promise<CheckResult> {
   const transcript: TranscriptStep[] = [];
   try {
-    const issues = await check(session, transcript, opts.dialogTriggers ?? []);
+    const issues = await check(session, transcript, opts.dialogTriggers ?? [], opts.lateSpeechBudgetMs ?? LATE_SPEECH_BUDGET_MS);
     return { checkId: "widgets", status: "completed", transcript, issues };
   } catch (error) {
     // First line only, so stacks or quoted page text never reach the report.

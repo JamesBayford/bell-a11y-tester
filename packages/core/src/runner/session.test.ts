@@ -85,6 +85,9 @@ class FakeDriver implements ScreenReaderDriver {
     this.log.push(`previous:${kind}`);
     return [];
   }
+  async listen(): Promise<string[]> {
+    return [];
+  }
   async spokenLog() {
     return [];
   }

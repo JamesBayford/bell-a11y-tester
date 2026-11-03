@@ -19,6 +19,7 @@ import {
   safe,
   SIDE_EFFECT_NAME,
   speech,
+  withLateSpeech,
 } from "./widgetsShared.js";
 
 export const MAX_MENUS = 5;
@@ -592,6 +593,7 @@ async function probeCombobox(ctx: Ctx, combo: Combobox): Promise<void> {
       return true;
     }
     const shown = safe(optionName.trim() || option.text) || "unnamed";
+    if (optionName.trim() !== "") spoken = await withLateSpeech(ctx, spoken, (p) => announced(p, optionName));
     const ok = optionName.trim() !== "" && announced(spoken, optionName);
     const spokenText = speech(spoken);
     const index = push({
@@ -648,7 +650,7 @@ async function probeListboxButton(ctx: Ctx, button: Found): Promise<void> {
       return false;
     }
     info(`Tab to "${name}"`, speech(focus.spoken));
-    const spoken = await driver.press("Enter");
+    let spoken = await driver.press("Enter");
     let state = await poll(read, (s) => s.shown);
     let viaNvda = true;
     if (!state.shown) {
@@ -663,14 +665,16 @@ async function probeListboxButton(ctx: Ctx, button: Found): Promise<void> {
       viaNvda = false;
     }
     const action = `Enter on "${name}"`;
-    const spokenText = speech(spoken);
     if (!state.shown) {
-      info(action, spokenText);
+      info(action, speech(spoken));
       // Not an issue here, as for disclosures: keyboard operability is covered by tabOrder.
       info("The list did not open with Enter");
       return true;
     }
 
+    const listText = state.onTrigger ? null : ((state.option ?? state.selected)?.text ?? null);
+    if (viaNvda && state.expanded === "true") spoken = await withLateSpeech(ctx, spoken, (p) => listAnnounced(p, listText));
+    const spokenText = speech(spoken);
     let finding: { message: string; expected: string; actual: string; heard: string } | undefined;
     if (state.expanded === null) {
       finding = {
@@ -686,7 +690,7 @@ async function probeListboxButton(ctx: Ctx, button: Found): Promise<void> {
         actual: `aria-expanded="${state.expanded}"`,
         heard: 'The list appears but NVDA still says "collapsed"',
       };
-    } else if (viaNvda && !listAnnounced(spoken, state.onTrigger ? null : ((state.option ?? state.selected)?.text ?? null))) {
+    } else if (viaNvda && !listAnnounced(spoken, listText)) {
       finding = {
         message: `NVDA did not say "expanded" or read the list after Enter on "${name}".`,
         expected: '"expanded" or the list announced',
@@ -717,7 +721,7 @@ async function probeListboxButton(ctx: Ctx, button: Found): Promise<void> {
 
     const opened = state;
     const moved = (s: ListboxState) => s.option?.selector !== opened.option?.selector || s.selected?.selector !== opened.selected?.selector;
-    const arrowSpoken = await driver.press("ArrowDown");
+    let arrowSpoken = await driver.press("ArrowDown");
     state = await poll(read, moved);
     let arrowViaNvda = true;
     if (!moved(state)) {
@@ -739,6 +743,7 @@ async function probeListboxButton(ctx: Ctx, button: Found): Promise<void> {
       if (optionName === undefined) info("Option name could not be read");
       else {
         const shown = safe(optionName.trim() || current.text) || "unnamed";
+        if (optionName.trim() !== "") arrowSpoken = await withLateSpeech(ctx, arrowSpoken, (p) => announced(p, optionName));
         const ok = optionName.trim() !== "" && announced(arrowSpoken, optionName);
         const arrowText = speech(arrowSpoken);
         const optionIndex = push({

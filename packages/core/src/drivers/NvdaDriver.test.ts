@@ -560,6 +560,15 @@ describe.runIf(process.platform === "win32")("NvdaDriver.focusWebContent", () =>
     await driver.stop();
   });
 
+  it("keeps window-title speech arriving after its own Control+Home out of spokenLog()", async () => {
+    const { driver, page } = await startedDriver({ initiallyOurs: true });
+    await driver.focusWebContent(page);
+    mocks.speech.push("Fixture - Google Chrome for Testing");
+    expect(await driver.press("Tab")).toEqual(["Fixture start"]);
+    expect(await driver.spokenLog()).toEqual(["Fixture start", "Fixture start"]);
+    await driver.stop();
+  });
+
   it("restores the title once more after a successful focus", async () => {
     const { driver, evaluate, page } = await startedDriver({});
     await driver.focusWebContent(page);
@@ -910,5 +919,127 @@ describe.runIf(process.platform === "win32")("NvdaDriver.waitForFocus recovery",
     expect(pressedKeys().filter((key) => key !== "Alt+Escape")).toEqual([]);
     expect(mocks.nvdaPerform.mock.calls.map(([command]) => command)).not.toContain(nvda.keyboardCommands.exitFocusMode);
     await driver.stop();
+  });
+});
+
+describe.runIf(process.platform === "win32")("NvdaDriver late speech", () => {
+  async function startedDriver() {
+    mocks.nvdaStart.mockResolvedValue(undefined);
+    mocks.followerJoined.mockResolvedValueOnce(undefined);
+    mocks.nvdaPress.mockImplementation((key) => {
+      mocks.speech.push(`${key} said`);
+      return Promise.resolve();
+    });
+    mocks.nvdaPerform.mockImplementation(() => Promise.resolve());
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+    const driver = new NvdaDriver();
+    await driver.start();
+    return driver;
+  }
+
+  async function timedListen(driver: { listen(ms: number): Promise<string[]> }, timeoutMs: number, late: [number, string][] = []) {
+    return underFakeClock(async () => {
+      for (const [at, text] of late) setTimeout(() => mocks.speech.push(text), at);
+      const startedAt = Date.now();
+      const heard = await driver.listen(timeoutMs);
+      return { heard, elapsed: Date.now() - startedAt };
+    });
+  }
+
+  it("keeps speech that arrived between actions in spokenLog(), in order, but not in the next action's result", async () => {
+    const driver = await startedDriver();
+    expect(await driver.press("Tab")).toEqual(["Tab said"]);
+    mocks.speech.push("Ottawa, option");
+    expect(await driver.press("ArrowDown")).toEqual(["ArrowDown said"]);
+    expect(await driver.spokenLog()).toEqual(["Tab said", "Ottawa, option", "ArrowDown said"]);
+    await driver.stop();
+  });
+
+  it("keeps speech that arrives after exitFocusMode out of spokenLog()", async () => {
+    const driver = await startedDriver();
+    await driver.exitFocusMode();
+    mocks.speech.push("browse mode");
+    await driver.press("Tab");
+    expect(await driver.spokenLog()).toEqual(["Tab said"]);
+    await driver.stop();
+  });
+
+  it("listen returns pending and arriving speech once NVDA has been quiet for 300 ms", async () => {
+    const driver = await startedDriver();
+    await driver.press("ArrowDown");
+    mocks.speech.push("Ottawa, option");
+    const { heard, elapsed } = await timedListen(driver, 1_500, [[200, "1 of 3"]]);
+    expect(heard).toEqual(["Ottawa, option", "1 of 3"]);
+    expect(elapsed).toBeGreaterThanOrEqual(500);
+    expect(elapsed).toBeLessThan(1_500);
+    expect(await driver.spokenLog()).toEqual(["ArrowDown said", "Ottawa, option", "1 of 3"]);
+    expect(mocks.nvdaPress).toHaveBeenCalledTimes(1);
+    await driver.stop();
+  });
+
+  it("listen waits for speech that has not arrived yet", async () => {
+    const driver = await startedDriver();
+    const { heard, elapsed } = await timedListen(driver, 1_500, [[400, "expanded"]]);
+    expect(heard).toEqual(["expanded"]);
+    expect(elapsed).toBeGreaterThanOrEqual(700);
+    expect(elapsed).toBeLessThan(1_000);
+    await driver.stop();
+  });
+
+  it("listen times out with [] when nothing is spoken, capped at 3 s", async () => {
+    const driver = await startedDriver();
+    const short = await timedListen(driver, 1_000);
+    expect(short.heard).toEqual([]);
+    expect(short.elapsed).toBeGreaterThanOrEqual(1_000);
+    expect(short.elapsed).toBeLessThan(1_200);
+    const capped = await timedListen(driver, 10_000);
+    expect(capped.heard).toEqual([]);
+    expect(capped.elapsed).toBeGreaterThanOrEqual(3_000);
+    expect(capped.elapsed).toBeLessThan(3_200);
+    expect(await driver.spokenLog()).toEqual([]);
+    expect(mocks.nvdaPress).not.toHaveBeenCalled();
+    await driver.stop();
+  });
+
+  it("listen stops at the hard ceiling when NVDA never goes quiet, leaving no timers", async () => {
+    const driver = await startedDriver();
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    let stopped = false;
+    const pushEvery100 = (i: number) => {
+      if (stopped || i >= 100) return;
+      mocks.speech.push(`chatter ${i}`);
+      setTimeout(() => pushEvery100(i + 1), 100);
+    };
+    setTimeout(() => pushEvery100(0), 100);
+    const startedAt = Date.now();
+    let elapsed: number | undefined;
+    const heard = driver.listen(1_500).then((h) => {
+      elapsed = Date.now() - startedAt;
+      return h;
+    });
+    while (elapsed === undefined && Date.now() - startedAt < 10_000) await vi.advanceTimersByTimeAsync(100);
+    stopped = true;
+    // Lets the pusher's last scheduled tick run without rescheduling.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(elapsed).toBeDefined();
+    expect(elapsed).toBeLessThanOrEqual(4_600);
+    expect((await heard).length).toBeGreaterThan(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await driver.stop();
+  });
+
+  it("listen after exitFocusMode drops the pending 'browse mode' and logs nothing", async () => {
+    const driver = await startedDriver();
+    await driver.exitFocusMode();
+    mocks.speech.push("browse mode");
+    const { heard } = await timedListen(driver, 500);
+    expect(heard).toEqual([]);
+    expect(await driver.spokenLog()).toEqual([]);
+    await driver.stop();
+  });
+
+  it("listen before start throws", async () => {
+    const { NvdaDriver } = await import("./NvdaDriver.js");
+    await expect(new NvdaDriver().listen(100)).rejects.toThrow("NvdaDriver is not started.");
   });
 });

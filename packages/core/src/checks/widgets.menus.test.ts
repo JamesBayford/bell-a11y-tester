@@ -175,6 +175,59 @@ describe("runWidgetsCheck: menus and comboboxes", { timeout: 90_000 }, () => {
     });
   });
 
+  it("option spoken only after the press returned (aria-activedescendant): heard by listen, no issue, shown in the transcript", async () => {
+    const driver = new WidgetDriver({
+      speech: (key) => (key === "ArrowDown" ? ["City, combo box, expanded"] : undefined),
+      late: (key) => (key === "ArrowDown" ? ["Halifax, option"] : undefined),
+    });
+    const { result } = await run("menus-good.html", { scope: "#city", driver });
+    expect(result.issues).toEqual([]);
+    expect(judged(result)).toEqual([['Option "Halifax" highlighted in "City"', "pass"]]);
+    expect(result.transcript.find((s) => s.action === 'Option "Halifax" highlighted in "City"')?.spoken).toBe(
+      "City, combo box, expanded | Halifax, option",
+    );
+    expect(driver.listens).toBe(1);
+  });
+
+  it("late speech without the option still raises combobox-option-not-announced", async () => {
+    const driver = new WidgetDriver({
+      speech: (key) => (key === "ArrowDown" ? ["City, combo box, expanded"] : undefined),
+      late: (key) => (key === "ArrowDown" ? ["1 of 4"] : undefined),
+    });
+    const { result } = await run("menus-good.html", { scope: "#city", driver });
+    expect(bySelector(result)).toEqual([["combobox-option-not-announced", "#city"]]);
+    expect(result.issues[0]).toMatchObject({ actual: 'NVDA said "City, combo box, expanded | 1 of 4"' });
+    expect(driver.listens).toBe(1);
+  });
+
+  it.each([
+    { late: ["expanded"], issues: [] },
+    { late: ["Language"], issues: [["widget-expanded-not-announced", "#lang"]] },
+  ])("listbox button: 'expanded' missing after Enter, late speech $late", async ({ late, issues }) => {
+    const driver = new WidgetDriver({
+      speech: (key) => (key === "Enter" ? ["Language, button"] : undefined),
+      late: (key) => (key === "Enter" ? late : undefined),
+    });
+    const { result } = await run("widgets-toggles.html", { scope: "#good", driver });
+    expect(bySelector(result)).toEqual(issues);
+    expect(driver.listens).toBe(1);
+  });
+
+  it.each([
+    { late: ["French, option"], issues: [] },
+    { late: ["1 of 2"], issues: [["combobox-option-not-announced", "#lang"]] },
+  ])("listbox button: option missing after Down Arrow, late speech $late", async ({ late, issues }) => {
+    // Only the listbox's Down Arrow lands on an option; the radio group's does not.
+    const inList = (key: string, simulated: string) => key === "ArrowDown" && /\boption\b/.test(simulated);
+    const driver = new WidgetDriver({
+      speech: (key, simulated) => (inList(key, simulated) ? [] : undefined),
+      late: (key, simulated) => (inList(key, simulated) ? late : undefined),
+    });
+    const { result } = await run("widgets-toggles.html", { scope: "#good", driver });
+    expect(bySelector(result)).toEqual(issues);
+    expect(driver.listens).toBe(1);
+  });
+
   it("options only after typing: info, no issue, no Enter and no typing", async () => {
     menusPage(
       "typing.html",

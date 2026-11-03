@@ -42,6 +42,9 @@ export const WAIT_FOR_FOCUS_CALL_BOUND_MS =
 const QUIT_TIMEOUT_MS = 10_000;
 // Guidepup waits until NVDA has been silent for 1s, so multi-part announcements are captured whole.
 const CAPTURE = true;
+const MAX_LISTEN_MS = 3_000;
+const LISTEN_QUIET_MS = 300;
+const LISTEN_POLL_MS = 50;
 
 // Key names from NVDA 2026.2 configSpec; must not share a section with nvdaLoopbackSettings (shallow-merged).
 export const NVDA_SESSION_SETTINGS = {
@@ -224,6 +227,8 @@ export class NvdaDriver implements ScreenReaderDriver {
   #nvdaStarted = false;
   // Accumulates what each action returned, so entries are per NVDA speech message.
   #log: string[] = [];
+  // Set by probe-only commands so their late speech (window titles) never reaches spokenLog().
+  #discardPending = false;
   readonly #focusTimeoutMs: number;
   readonly #waitForFocusTimeoutMs: number;
 
@@ -301,6 +306,7 @@ export class NvdaDriver implements ScreenReaderDriver {
   async focusWebContent(page: Page): Promise<void> {
     const relay = this.#relay;
     if (!relay) throw new Error("NvdaDriver is not started.");
+    this.#discardPending = true;
     await page.bringToFront();
     await withMarkerTitle(page, async (marker) => {
       const startedAt = Date.now();
@@ -316,12 +322,14 @@ export class NvdaDriver implements ScreenReaderDriver {
       // NVDA passes this Escape to the page, where it would close an open dialog.
       await withEscapeShield(page, () => nvda.perform(nvda.keyboardCommands.exitFocusMode, { capture: false }));
       await this.press("Control+Home");
+      this.#discardPending = true;
     });
   }
 
   async waitForFocus(marker: string, recovery?: FocusRecovery): Promise<void> {
     const relay = this.#relay;
     if (!relay) throw new Error("NvdaDriver is not started.");
+    this.#discardPending = true;
     const startedAt = Date.now();
     let deadline = startedAt + this.#waitForFocusTimeoutMs;
     let probeLimit = MAX_FOCUS_PROBES;
@@ -378,6 +386,7 @@ export class NvdaDriver implements ScreenReaderDriver {
 
   async exitFocusMode(): Promise<void> {
     if (!this.#relay) throw new Error("NvdaDriver is not started.");
+    this.#discardPending = true;
     await nvda.perform(nvda.keyboardCommands.exitFocusMode, { capture: false });
   }
 
@@ -400,13 +409,48 @@ export class NvdaDriver implements ScreenReaderDriver {
 
   clearLog(): Promise<void> {
     this.#log = [];
+    this.#relay?.clearSpeech();
     return Promise.resolve();
+  }
+
+  async listen(timeoutMs: number): Promise<string[]> {
+    const relay = this.#relay;
+    if (!relay) throw new Error("NvdaDriver is not started.");
+    const heard = this.#takePending(relay);
+    const startedAt = Date.now();
+    const limit = Math.min(Math.max(0, timeoutMs), MAX_LISTEN_MS);
+    let lastSpeechAt = heard.length > 0 ? startedAt : undefined;
+    for (;;) {
+      const now = Date.now();
+      // Hard ceiling in case NVDA never goes quiet.
+      if (now - startedAt >= limit + MAX_LISTEN_MS) break;
+      if (lastSpeechAt === undefined ? now - startedAt >= limit : now - lastSpeechAt >= LISTEN_QUIET_MS) break;
+      await sleep(LISTEN_POLL_MS);
+      const spoken = relay.takeSpeech();
+      if (spoken.length > 0) {
+        this.#log.push(...spoken);
+        heard.push(...spoken);
+        lastSpeechAt = Date.now();
+      }
+    }
+    return heard;
+  }
+
+  // Speech that arrived after the previous action returned (Guidepup's 1s silence wait ended).
+  #takePending(relay: LoopbackRelay): string[] {
+    const pending = relay.takeSpeech();
+    if (this.#discardPending) {
+      this.#discardPending = false;
+      return [];
+    }
+    this.#log.push(...pending);
+    return [...pending];
   }
 
   async #run(action: () => Promise<void>): Promise<string[]> {
     const relay = this.#relay;
     if (!relay) throw new Error("NvdaDriver is not started.");
-    relay.clearSpeech();
+    this.#takePending(relay);
     // Guidepup still waits for NVDA to go quiet; the relay splits what it heard per NVDA message.
     await action();
     const spoken = relay.takeSpeech();

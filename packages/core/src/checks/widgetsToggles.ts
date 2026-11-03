@@ -17,6 +17,7 @@ import {
   SIDE_EFFECT_NAME,
   sleep,
   speech,
+  withLateSpeech,
 } from "./widgetsShared.js";
 
 export const MAX_TOGGLES = 5;
@@ -271,15 +272,17 @@ async function probeToggle(ctx: Ctx, t: Toggle): Promise<void> {
       info(`New state "${after.state ?? ""}" has no NVDA wording to check`);
     } else {
       const [newWord, newState] = words;
-      const ok = says(phrases, newState);
-      const index = push({ action, spoken, element, expected: `"${newWord}" announced`, result: ok ? "pass" : "fail" });
+      const heard = await withLateSpeech(ctx, phrases, (p) => says(p, newState));
+      const ok = says(heard, newState);
+      const heardText = speech(heard);
+      const index = push({ action, spoken: heardText, element, expected: `"${newWord}" announced`, result: ok ? "pass" : "fail" });
       if (!ok) {
         issues.push(
           makeIssue("toggle-state-not-announced", {
             message: `NVDA did not announce the new state of ${label} "${name}" after Space.`,
             element,
             expected: `"${newWord}"`,
-            actual: spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
+            actual: heardText === "" ? "nothing spoken" : `NVDA said "${heardText}"`,
             stepsToReproduce: [OPEN_PAGE, `Tab to "${name}"`, "Press Space", `NVDA does not say "${newWord}"`],
             transcriptRefs: [index],
           }),
@@ -379,10 +382,12 @@ async function probeRadioGroup(ctx: Ctx, group: RadioGroup): Promise<void> {
 
     const movedRef = ctx.ref(moved);
     const movedName = ctx.name(moved);
-    const saidChecked = says(phrases, "checked=true");
-    const saidName = announced(phrases, movedName);
+    const heard = await withLateSpeech(ctx, phrases, (p) => says(p, "checked=true") && announced(p, movedName));
+    const heardText = speech(heard);
+    const saidChecked = says(heard, "checked=true");
+    const saidName = announced(heard, movedName);
     const ok = saidChecked && saidName;
-    const index = push({ action, spoken, element: movedRef, expected: `"${movedName}" and "checked" announced`, result: ok ? "pass" : "fail" });
+    const index = push({ action, spoken: heardText, element: movedRef, expected: `"${movedName}" and "checked" announced`, result: ok ? "pass" : "fail" });
     if (!ok) {
       const missing = saidChecked
         ? `the name of radio button "${movedName}"`
@@ -395,7 +400,7 @@ async function probeRadioGroup(ctx: Ctx, group: RadioGroup): Promise<void> {
           message: `NVDA did not say ${missing} after ${key}.`,
           element: movedRef,
           expected: expectedWords,
-          actual: spoken === "" ? "nothing spoken" : `NVDA said "${spoken}"`,
+          actual: heardText === "" ? "nothing spoken" : `NVDA said "${heardText}"`,
           stepsToReproduce: [OPEN_PAGE, `Tab to the radio button "${name}"`, `Press ${key}`, `NVDA does not say ${expectedWords}`],
           transcriptRefs: [index],
         }),

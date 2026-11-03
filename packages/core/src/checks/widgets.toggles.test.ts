@@ -132,6 +132,29 @@ describe("runWidgetsCheck: toggles, radio groups and listbox buttons", { timeout
     expect(driver.focusCalls).toBe(2);
   });
 
+  it("switch 'on' spoken only after the press returned: heard by listen, no issue, shown in the transcript", async () => {
+    const driver = new WidgetDriver({
+      speech: (key, simulated) => (key === "Space" ? [simulated.replace(/, (?:on|off)$/, "")] : undefined),
+      late: (key) => (key === "Space" ? ["on"] : undefined),
+    });
+    const { result } = await run("widgets-toggles.html", { scope: "#dark", driver });
+    expect(result.issues).toEqual([]);
+    expect(judged(result)).toEqual([['Space on switch "Dark mode"', "pass"]]);
+    expect(result.transcript.find((s) => s.action === 'Space on switch "Dark mode"')?.spoken).toBe("Dark mode, switch | on");
+    expect(driver.listens).toBe(1);
+  });
+
+  it("late speech without on/off still raises toggle-state-not-announced", async () => {
+    const driver = new WidgetDriver({
+      speech: (key, simulated) => (key === "Space" ? [simulated.replace(/, (?:on|off)$/, "")] : undefined),
+      late: (key) => (key === "Space" ? ["Dark mode"] : undefined),
+    });
+    const { result } = await run("widgets-toggles.html", { scope: "#dark", driver });
+    expect(bySelector(result)).toEqual([["toggle-state-not-announced", "#dark"]]);
+    expect(result.issues[0]).toMatchObject({ actual: 'NVDA said "Dark mode, switch | Dark mode"' });
+    expect(driver.listens).toBe(1);
+  });
+
   it("radio checked by Down Arrow but NVDA does not say its name: toggle-state-not-announced naming what was missing", async () => {
     const driver = new WidgetDriver({ speech: (key) => (key === "ArrowDown" ? ["radio, checked"] : undefined) });
     const { result } = await run("widgets-toggles.html", { scope: "#good fieldset", driver });
@@ -141,6 +164,24 @@ describe("runWidgetsCheck: toggles, radio groups and listbox buttons", { timeout
       expected: '"500 Mbps"',
     });
     expect(driver.presses).toEqual(["Tab", "ArrowDown", "ArrowUp"]);
+  });
+
+  it.each([
+    { late: ["500 Mbps, radio, checked"], issues: [], message: undefined },
+    {
+      late: ["checked"],
+      issues: [["toggle-state-not-announced", "#speed-500"]],
+      message: 'NVDA did not say the name of radio button "500 Mbps" after ArrowDown.',
+    },
+  ])("radio name and 'checked' missing after Down Arrow, late speech $late", async ({ late, issues, message }) => {
+    const driver = new WidgetDriver({
+      speech: (key) => (key === "ArrowDown" ? ["radio"] : undefined),
+      late: (key) => (key === "ArrowDown" ? late : undefined),
+    });
+    const { result } = await run("widgets-toggles.html", { scope: "#good fieldset", driver });
+    expect(bySelector(result)).toEqual(issues);
+    expect(result.issues[0]?.message).toBe(message);
+    expect(driver.listens).toBe(1);
   });
 
   it.each([

@@ -98,6 +98,7 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
     expect(actions(result)).toEqual(['Enter on "Questions"', 'Space on "Questions"', 'Space on "Questions" (restore)']);
     expect(judged(result)).toEqual([['Space on "Questions"', "pass"]]);
     expect(driver.presses).toEqual(["Tab", "Enter", "Space", "Space"]);
+    expect(driver.listens).toBe(0);
   });
 
   it("aria-expanded changes but NVDA does not say the new state", async () => {
@@ -111,6 +112,31 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
       stepsToReproduce: ["Open the page in Chrome with NVDA running", 'Tab to "Questions"', "Press Space", 'NVDA does not say "expanded"'],
     });
     expect(judged(result)).toEqual([['Space on "Questions"', "fail"]]);
+  });
+
+  it("'expanded' spoken only after the press returned: heard by listen, no issue, shown in the transcript", async () => {
+    widgetsPage("space-late.html", SPACE_ONLY);
+    const driver = new WidgetDriver({
+      speech: (key) => (key === "Space" ? [] : undefined),
+      late: (key, simulated) => (key === "Space" ? [simulated] : undefined),
+    });
+    const { result } = await run("space-late.html", { driver });
+    expect(result.issues).toEqual([]);
+    expect(judged(result)).toEqual([['Space on "Questions"', "pass"]]);
+    expect(result.transcript.find((s) => s.action === 'Space on "Questions"' && s.result === "pass")?.spoken).toBe("Questions, button, expanded");
+    expect(driver.listens).toBe(1);
+  });
+
+  it("late speech without 'expanded' still raises widget-expanded-not-announced", async () => {
+    widgetsPage("space-late-silent.html", SPACE_ONLY);
+    const driver = new WidgetDriver({
+      speech: (key) => (key === "Space" ? [] : undefined),
+      late: (key) => (key === "Space" ? ["Questions"] : undefined),
+    });
+    const { result } = await run("space-late-silent.html", { driver });
+    expect(bySelector(result)).toEqual([["widget-expanded-not-announced", "#faq"]]);
+    expect(result.issues[0]).toMatchObject({ actual: 'NVDA said "Questions"' });
+    expect(driver.listens).toBe(1);
   });
 
   it("tabs: a selected tab without 'selected' in the focus speech, and an arrow-selected tab likewise", async () => {
@@ -128,6 +154,44 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
     expect(result.issues.find((i) => i.element?.selector === "#tab-internet")?.message).toBe(
       'ArrowRight selected tab "Internet" but NVDA did not say "selected".',
     );
+  });
+
+  it.each([
+    { key: "Tab", late: ["selected"], issues: [] },
+    { key: "Tab", late: ["Mobile"], issues: [["tabs-selected-not-announced", "#tab-mobile"]] },
+    { key: "ArrowRight", late: ["selected"], issues: [] },
+    { key: "ArrowRight", late: ["Internet"], issues: [["tabs-selected-not-announced", "#tab-internet"]] },
+  ])("tabs: 'selected' missing after $key, late speech $late", async ({ key, late, issues }) => {
+    const driver = new WidgetDriver({
+      speech: (k, simulated) => (k === key ? [simulated.replace(", selected", "")] : undefined),
+      late: (k) => (k === key ? late : undefined),
+    });
+    const { result } = await run("widgets-good.html", { driver, scope: "#plans" });
+    expect(bySelector(result)).toEqual(issues);
+    expect(driver.listens).toBe(1);
+  });
+
+  it("late speech budget: once spent, later elements are judged without listening and one info step says so", async () => {
+    const button = (n: number) =>
+      `<button id="d${n}" type="button" aria-expanded="false" onclick="this.setAttribute('aria-expanded', String(this.getAttribute('aria-expanded') !== 'true'))">Section ${n}</button>`;
+    widgetsPage("budget.html", [1, 2, 3].map(button).join(""));
+    class SlowListen extends WidgetDriver {
+      override async listen() {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return super.listen();
+      }
+    }
+    const driver = new SlowListen({ speech: (key) => (key === "Enter" ? [] : undefined) });
+    const result = await withSession({ url: server.url("budget.html"), driver, headless: true }, (s) =>
+      runWidgetsCheck(s, { lateSpeechBudgetMs: 1 }),
+    );
+    expect(bySelector(result)).toEqual([
+      ["widget-expanded-not-announced", "#d1"],
+      ["widget-expanded-not-announced", "#d2"],
+      ["widget-expanded-not-announced", "#d3"],
+    ]);
+    expect(driver.listens).toBe(1);
+    expect(actions(result).filter((a) => a === "Late speech budget used up; later announcements checked without waiting")).toHaveLength(1);
   });
 
   it("NVDA keeps the arrow key (browse mode) but the page handles it: info step, no issue", async () => {

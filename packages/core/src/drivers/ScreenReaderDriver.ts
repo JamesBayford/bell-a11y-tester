@@ -24,6 +24,8 @@ export interface ScreenReaderDriver {
   press(key: string): Promise<string[]>;
   next(kind: NavKind): Promise<string[]>;
   previous(kind: NavKind): Promise<string[]>;
+  /** Presses nothing; returns late speech (pending or arriving) once it goes quiet, or [] after timeoutMs (max 3000) of silence. */
+  listen(timeoutMs: number): Promise<string[]>;
   spokenLog(): Promise<string[]>;
   clearLog(): Promise<void>;
 }
