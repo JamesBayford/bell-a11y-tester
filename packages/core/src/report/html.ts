@@ -222,7 +222,8 @@ function renderFixedEntry(f: FixedIssue): Safe {
 function renderFixed(model: ReportModel): Safe {
   if (model.summary.history === undefined) return html``;
   return html`<section id="fixed" aria-labelledby="fixed-h"><h2 id="fixed-h">Fixed since last run (${model.fixed.length})</h2>
-${model.fixed.length === 0 ? html`<p>None.</p>` : html`<ul>${model.fixed.map(renderFixedEntry)}</ul>`}</section>`;
+${model.fixed.length === 0 ? html`<p>None.</p>` : html`<ul>${model.fixed.map(renderFixedEntry)}</ul>`}
+${model.cappedNotCompared > 0 && html`<p>${model.cappedNotCompared} ${model.cappedNotCompared === 1 ? "issue" : "issues"} from capped axe rules ${model.cappedNotCompared === 1 ? "was" : "were"} not compared</p>`}</section>`;
 }
 
 /** Pure: the same model and screenshots always give the same HTML. */

@@ -12,6 +12,7 @@ import { runWidgetsCheck } from "../checks/widgets.js";
 import { MAX_DIALOG_TRIGGERS } from "../checks/widgetsDialogs.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { diffRuns, type RunDiff } from "../history/diff.js";
+import { queryHash } from "../history/historyKey.js";
 import { loadPreviousRun, saveRun } from "../history/store.js";
 import { writeReport } from "../report/html.js";
 import { buildReportModel, COMPONENT_EXCLUDED_RULES } from "../report/model.js";
@@ -272,6 +273,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
 
   const tester = opts.tester;
   const authProfile = opts.authProfile ?? meta.authProfile;
+  const query = storybook === null ? queryHash(opts.url) : undefined;
   const runMeta: RunMeta = {
     toolVersion: VERSION,
     url: meta.url,
@@ -280,6 +282,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
     ...(storybook?.variant !== undefined && {
       storyVariant: createHash("sha256").update(storybook.variant).digest("hex").slice(0, 12),
     }),
+    ...(query !== undefined && { queryHash: query }),
     ...(component && { component: true }),
     checks,
     screenReader: meta.screenReader,

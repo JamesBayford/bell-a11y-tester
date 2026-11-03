@@ -238,6 +238,7 @@ describe("runAudit: Storybook and component mode", { timeout: 60_000 }, () => {
       storyId: "button--primary",
       component: true,
     });
+    expect(run.meta.queryHash).toBeUndefined();
     const ids = ruleIds(run.results);
     for (const id of [...PAGE_LEVEL, "content-outside-landmark", "axe/page-has-heading-one"]) expect(ids).not.toContain(id);
     for (const r of run.results) {
@@ -402,6 +403,18 @@ describe("runAudit", { timeout: 60_000 }, () => {
     const { run } = await audit({ url: `${url}?token=x#frag`, checks: ["headings"], screenshots: false });
     expect(run.meta.url).toBe(url);
     expect(run.meta.url).not.toMatch(/[?#]|token|frag/);
+  });
+
+  it("keeps history of different queries apart, ignoring tracking params, without storing the query", async () => {
+    const historyDir = freshDir();
+    const opts = { historyDir, checks: ["headings"] as CheckId[], screenshots: false };
+    const planA = await audit({ ...opts, url: `${url}?plan=alpha123&utm_source=mail` });
+    expect(planA.run.meta.queryHash).toMatch(/^[0-9a-f]{12}$/);
+    expect((await audit({ ...opts, url: `${url}?plan=beta456` })).diff?.compared).toBe(false);
+    const again = await audit({ ...opts, url: `${url}?gclid=1&plan=alpha123` });
+    expect(again.diff?.previousStartedAt).toBe(planA.run.meta.startedAt);
+    expect(await readFile(again.historyPath ?? "", "utf8")).not.toMatch(/alpha123|plan=/);
+    expect(await readFile(again.reportPath, "utf8")).not.toMatch(/alpha123|plan=/);
   });
 
   it("redacts URLs in transcript speech and issue text before saving and reporting", async () => {

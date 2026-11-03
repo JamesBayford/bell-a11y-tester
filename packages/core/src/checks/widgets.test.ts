@@ -180,6 +180,27 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
     expect(driver.focusCalls).toBe(1);
   });
 
+  it("controls inside open shadow roots: one info step with the count, nothing probed", async () => {
+    widgetsPage(
+      "shadow.html",
+      "<bell-opt-in></bell-opt-in><bell-note></bell-note>" +
+        "<script>customElements.define('bell-opt-in', class extends HTMLElement { connectedCallback() {" +
+        " this.attachShadow({ mode: 'open' }).innerHTML = '<label><input type=\"checkbox\"> Email me offers</label>'; } });" +
+        " customElements.define('bell-note', class extends HTMLElement { connectedCallback() {" +
+        " this.attachShadow({ mode: 'open' }).innerHTML = '<p>Just text</p>'; } });</script>",
+    );
+    const { result, driver } = await run("shadow.html");
+    expect(result.transcript.map((s) => [s.action, s.result])).toEqual([
+      ["1 shadow DOM component(s) contain controls that were not probed", "info"],
+      ["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found", "info"],
+    ]);
+    expect(driver.presses).toEqual([]);
+
+    widgetsPage("no-shadow.html", '<label><input type="checkbox"> Email me offers</label>');
+    const without = await run("no-shadow.html");
+    expect(actions(without.result).some((a) => a.includes("shadow DOM"))).toBe(false);
+  });
+
   it("restores the original page once and re-syncs the screen reader", async () => {
     let original = "";
     const driver = new WidgetDriver();

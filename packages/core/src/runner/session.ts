@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { platform } from "node:os";
 import path from "node:path";
-import { chromium, type BrowserContextOptions, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
 import { activateWindow, type ActivateResult } from "../drivers/foregroundWindow.js";
@@ -545,6 +545,29 @@ function createSession(page: Page, driver: ScreenReaderDriver, scope: string | u
   };
 }
 
+interface ActiveSession {
+  driver: ScreenReaderDriver;
+  browser: Browser;
+  driverStartAttempted: () => boolean;
+}
+
+const activeSessions = new Set<ActiveSession>();
+const EMERGENCY_STOP_TIMEOUT_MS = 3000;
+
+/** Stops the screen reader and closes the browser of every open session; settles within 3 s and never rejects. */
+export async function emergencyStop(): Promise<void> {
+  const stops = [...activeSessions].map(async ({ driver, browser, driverStartAttempted }) => {
+    if (driverStartAttempted()) await driver.stop().catch(() => undefined);
+    await browser.close().catch(() => undefined);
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, EMERGENCY_STOP_TIMEOUT_MS);
+  });
+  await Promise.race([Promise.all(stops), timeout]);
+  clearTimeout(timer);
+}
+
 export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => Promise<T>): Promise<T> {
   const url = validateUrl(opts.url);
   const storageState = opts.storageStatePath === undefined ? undefined : await loadStorageState(opts.storageStatePath);
@@ -560,10 +583,13 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
   const browser = await chromium.launch({
     headless,
     args: ["--force-renderer-accessibility"],
-    // Playwright would close the browser and exit on the first Ctrl+C, before NVDA is stopped.
+    // Playwright would close the browser and exit on the first Ctrl+C or a closed terminal, before NVDA is stopped.
     handleSIGINT: false,
+    handleSIGHUP: false,
   });
   let driverStartAttempted = false;
+  const active: ActiveSession = { driver, browser, driverStartAttempted: () => driverStartAttempted };
+  activeSessions.add(active);
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     // Service worker requests bypass Playwright routing (the --submit-forms guard relies on it).
@@ -594,6 +620,7 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
   const cleanupErrors: unknown[] = [];
   if (driverStartAttempted) await driver.stop().catch((error: unknown) => cleanupErrors.push(error));
   await browser.close().catch((error: unknown) => cleanupErrors.push(error));
+  activeSessions.delete(active);
 
   if (!outcome.ok) {
     if (cleanupErrors.length > 0) {

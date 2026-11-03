@@ -190,6 +190,16 @@ describe("buildReportModel", () => {
       expect(pageModel.issues[0]?.alsoReportedBy.map((r) => r.ruleId)).toEqual(["axe/landmark-one-main"]);
     });
 
+    it("merges page-title-missing with axe/document-title into one page-level issue", () => {
+      const missing = issue("page-title-missing");
+      const docTitle = axeIssue("document-title", { severity: "serious", wcag: ["2.4.2"], selector: "html" });
+      const model = buildReportModel(makeRun([result("axe", [docTitle]), result("headings", [missing])]));
+      expect(model.issues).toHaveLength(1);
+      expect(model.issues[0]?.issue).toBe(missing);
+      expect(model.issues[0]?.alsoReportedBy.map((r) => r.ruleId)).toEqual(["axe/document-title"]);
+      expect(model.summary.byOutcome).toEqual({ fail: 1, needsReview: 0, advisory: 0 });
+    });
+
     it("prefers the screen-reader check as primary even when the other issue is more severe", () => {
       const axeEmpty = axeIssue("empty-heading", { selector: "#h", outcome: "advisory", severity: "critical", wcag: [] });
       const model = buildReportModel(makeRun([result("axe", [axeEmpty]), result("headings", [headingEmpty])]));
@@ -278,6 +288,14 @@ describe("buildReportModel", () => {
       ["axe/button-name", "#other", 0],
     ]);
     expect(model.summary.history?.fixed).toBe(2);
+  });
+
+  it("carries the capped-not-compared count only when history was compared", () => {
+    const run = makeRun([result("axe", [])]);
+    expect(buildReportModel(run, makeDiff({ cappedNotCompared: 2 })).cappedNotCompared).toBe(2);
+    expect(buildReportModel(run, makeDiff()).cappedNotCompared).toBe(0);
+    expect(buildReportModel(run, makeDiff({ compared: false, cappedNotCompared: 2 })).cappedNotCompared).toBe(0);
+    expect(buildReportModel(run).cappedNotCompared).toBe(0);
   });
 
   describe("criteria", () => {

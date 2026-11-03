@@ -146,6 +146,24 @@ const FIND_FN = `function (scopeSel) {
   return { disclosures: disclosures, tablists: tablists };
 }`;
 
+// Called with (scopeSelector or null); open shadow roots in scope (nested too) whose own tree holds controls the finders cannot see.
+const SHADOW_CONTROLS_FN = `function (scopeSel) {
+  var controls = 'input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"], [role="radio"], [aria-pressed], [aria-expanded], [aria-haspopup], [role="tab"], dialog';
+  var root = scopeSel === null ? document.documentElement : document.querySelector(scopeSel);
+  if (root === null) return 0;
+  var count = 0;
+  function visit(els) {
+    els.forEach(function (el) {
+      var sr = el.shadowRoot;
+      if (!sr) return;
+      if (sr.querySelector(controls) !== null) count++;
+      visit(Array.prototype.slice.call(sr.querySelectorAll("*")));
+    });
+  }
+  visit([root].concat(Array.prototype.slice.call(root.querySelectorAll("*"))));
+  return count;
+}`;
+
 function disclosureState(page: Page, d: Disclosure): Promise<DisclosureState> {
   return page.evaluate(
     ({ sel, regionSel }) => {
@@ -448,6 +466,10 @@ async function check(session: Session, transcript: TranscriptStep[], dialogTrigg
     listboxButtons.length +
     toggles.length +
     radioGroups.length;
+  const shadowHosts = (await page.evaluate(`(${SHADOW_CONTROLS_FN}).apply(null, ${JSON.stringify([scope ?? null])})`)) as number;
+  if (shadowHosts > 0) {
+    push({ action: `${shadowHosts} shadow DOM component(s) contain controls that were not probed`, spoken: "", result: "info" });
+  }
   if (probes === 0 && dialogs.open.length === 0) {
     push({ action: "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found", spoken: "", result: "info" });
     return [];

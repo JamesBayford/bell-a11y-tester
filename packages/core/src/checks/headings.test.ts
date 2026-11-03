@@ -208,16 +208,16 @@ describe("runHeadingsCheck", () => {
     const file = path.join(tmp, "no-h1.html");
     await writeFile(file, '<!doctype html><html lang="en"><body><h2>Only section</h2></body></html>');
     const { result } = await run(pathToFileURL(file).href, scripted([h(2, "Only section")]));
-    expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-no-h1", "page-title-descriptive"]);
+    expect(ruleIds(result)).toEqual(["heading-descriptive", "heading-no-h1", "page-title-missing"]);
     expect(issuesFor(result, "heading-no-h1")[0]).toMatchObject({ outcome: "advisory", message: "The page has no level 1 heading." });
     expect(issuesFor(result, "heading-no-h1")[0]?.element).toBeUndefined();
   });
 
-  it("no headings at all: only heading-no-h1 and the page title prompt, no heading review prompt", async () => {
+  it("no headings at all: only heading-no-h1 and the page title rule, no heading review prompt", async () => {
     const file = path.join(tmp, "none.html");
     await writeFile(file, '<!doctype html><html lang="en"><body><p>No headings</p></body></html>');
     const { result, driver } = await run(pathToFileURL(file).href, scripted([]));
-    expect(ruleIds(result)).toEqual(["heading-no-h1", "page-title-descriptive"]);
+    expect(ruleIds(result)).toEqual(["heading-no-h1", "page-title-missing"]);
     expect(driver.calls).toBe(1);
   });
 
@@ -238,13 +238,22 @@ describe("runHeadingsCheck", () => {
     expect(JSON.stringify(result)).not.toContain("secret");
   });
 
-  it("page-title-descriptive on an untitled page says there is no title", async () => {
+  it("page-title-missing (fail) instead of the review prompt on an untitled page", async () => {
     const file = path.join(tmp, "untitled.html");
     await writeFile(file, '<!doctype html><html lang="en"><head><title>  </title></head><body><h1>Plans</h1></body></html>');
     const { result } = await run(pathToFileURL(file).href, scripted([h(1, "Plans")]));
-    expect(issuesFor(result, "page-title-descriptive")).toEqual([
-      expect.objectContaining({ outcome: "needs-review", message: "The page has no title.", expected: "a descriptive <title>" }),
+    expect(issuesFor(result, "page-title-descriptive")).toEqual([]);
+    expect(issuesFor(result, "page-title-missing")).toEqual([
+      expect.objectContaining({
+        outcome: "fail",
+        severity: "serious",
+        wcag: ["2.4.2"],
+        message: "The page has no title.",
+        expected: "a descriptive <title>",
+        transcriptRefs: [],
+      }),
     ]);
+    expect(issuesFor(result, "page-title-missing")[0]?.element).toBeUndefined();
   });
 
   it("scope limits expectations and skips page-level h1 and page title rules", async () => {

@@ -83,6 +83,15 @@ export const RULES: readonly RuleDef[] = [
     wcag: ["2.4.2"],
     fix: "Give the page a unique <title> that describes its topic or purpose, e.g. 'Internet plans | Bell'.",
   },
+  {
+    id: "page-title-missing",
+    checkId: "headings",
+    title: "Page has no title",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["2.4.2"],
+    fix: "Add a <title> that describes the page's topic or purpose.",
+  },
 
   // landmarks
   {

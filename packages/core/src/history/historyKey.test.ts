@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { historyKey } from "./historyKey.js";
+import { historyKey, queryHash } from "./historyKey.js";
 
 describe("historyKey", () => {
   const base = historyKey({ url: "https://www.bell.ca/plans" });
@@ -52,5 +52,37 @@ describe("historyKey", () => {
     expect(open).not.toBe(story);
     expect(open).not.toBe(historyKey({ url: iframe, storyId: "dialog--playground", storyVariant: "ba9876543210" }));
     expect(historyKey({ url: iframe, storyId: "dialog--playground", storyVariant: undefined })).toBe(story);
+  });
+
+  describe("query", () => {
+    const page = "https://www.bell.ca/plans";
+    const keyFor = (query: string) => historyKey({ url: page, queryHash: queryHash(`${page}${query}`) });
+
+    it("differs by a meaningful query difference", () => {
+      expect(keyFor("?plan=a")).not.toBe(keyFor("?plan=b"));
+      expect(keyFor("?plan=a")).not.toBe(base);
+    });
+
+    it("ignores tracking params", () => {
+      expect(keyFor("?plan=a&utm_source=x&gclid=1")).toBe(keyFor("?plan=a&utm_campaign=y&fbclid=2&_ga=3"));
+      for (const p of ["utm_medium", "gclid", "fbclid", "msclkid", "mc_cid", "mc_eid", "_ga", "_gl", "yclid"]) {
+        expect(keyFor(`?plan=a&${p}=z`)).toBe(keyFor("?plan=a"));
+      }
+    });
+
+    it("ignores param order", () => {
+      expect(keyFor("?b=2&a=1&a=0")).toBe(keyFor("?a=0&a=1&b=2"));
+    });
+
+    it("treats no query, an empty query and a tracking-only query as no query", () => {
+      expect(queryHash(page)).toBeUndefined();
+      expect(queryHash(`${page}?`)).toBeUndefined();
+      expect(queryHash(`${page}?utm_source=x&gclid=1`)).toBeUndefined();
+      expect(keyFor("?utm_source=x")).toBe(base);
+    });
+
+    it("hashes the query instead of exposing it", () => {
+      expect(queryHash(`${page}?plan=secret`)).toMatch(/^[0-9a-f]{12}$/);
+    });
   });
 });

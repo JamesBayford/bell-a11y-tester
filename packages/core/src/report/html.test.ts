@@ -265,6 +265,13 @@ describe("renderReportHtml", () => {
     expect(html).toContain('<span class="badge">New since last run</span>');
     expect(html).toContain("<li>New since last run: 1</li>");
     expect(html).toContain("<li>Checks not compared with the previous run: headings</li>");
+    expect(html).not.toContain("from capped axe rules");
+  });
+
+  it("shows how many issues from capped axe rules were not compared", () => {
+    const html = renderReportHtml(sampleModel(makeDiff({ cappedNotCompared: 3 })));
+    const fixedSection = html.slice(html.indexOf('id="fixed"'));
+    expect(fixedSection).toContain("<p>3 issues from capped axe rules were not compared</p>");
   });
 
   it("embeds a provided screenshot as a data: URI and omits missing ones", () => {

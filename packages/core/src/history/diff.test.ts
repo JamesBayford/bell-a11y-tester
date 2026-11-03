@@ -101,6 +101,39 @@ describe("diffRuns", () => {
     expect(diff.counts).toEqual({ new: 1, stillOpen: 1, fixed: 1 });
   });
 
+  it("does not count an issue as fixed when its rule is capped in the current run", () => {
+    const capped = (issues: Issue[]): CheckResult => ({ ...completed("headings", issues), cappedRules: ["heading-empty"] });
+    const previous = makeRun(EARLIER, [completed("headings", [a, b]), completed("landmarks", [noMain])]);
+    const current = makeRun(LATER, [capped([b]), completed("landmarks", [])]);
+    const diff = diffRuns(current, previous);
+    expect(diff.fixed).toEqual([noMain]);
+    expect(diff.cappedNotCompared).toBe(1);
+    expect(diff.byFingerprint).toEqual({ [b.fingerprint]: "still-open" });
+    expect(diff.counts).toEqual({ new: 0, stillOpen: 1, fixed: 1 });
+
+    const cappedBefore = diffRuns(makeRun(LATER, [completed("headings", [])]), makeRun(EARLIER, [capped([a, a])]));
+    expect(cappedBefore.fixed).toEqual([a]);
+    expect(cappedBefore).not.toHaveProperty("cappedNotCompared");
+  });
+
+  it("does not mark an issue new when its rule was capped in the previous run", () => {
+    const previous = makeRun(EARLIER, [{ ...completed("headings", [a]), cappedRules: ["heading-empty"] }, completed("landmarks", [])]);
+    const current = makeRun(LATER, [completed("headings", [a, b, b]), completed("landmarks", [noMain])]);
+    const diff = diffRuns(current, previous);
+    expect(diff.byFingerprint).toEqual({ [a.fingerprint]: "still-open", [noMain.fingerprint]: "new" });
+    expect(diff.cappedNotCompared).toBe(1);
+    expect(diff.counts).toEqual({ new: 1, stillOpen: 1, fixed: 0 });
+  });
+
+  it("ignores malformed cappedRules from a previous run on disk and omits cappedNotCompared when zero", () => {
+    const junk = { ...completed("headings", [a]), cappedRules: [7, null] } as unknown as CheckResult;
+    const diff = diffRuns(makeRun(LATER, [completed("headings", [])]), makeRun(EARLIER, [junk]));
+    expect(diff.fixed).toEqual([a]);
+    expect(diff).not.toHaveProperty("cappedNotCompared");
+    const notArray = { ...completed("headings", [a]), cappedRules: "heading-empty" } as unknown as CheckResult;
+    expect(diffRuns(makeRun(LATER, [completed("headings", [])]), makeRun(EARLIER, [notArray])).fixed).toEqual([a]);
+  });
+
   it("records a fingerprint named __proto__ as an own key", () => {
     const proto: Issue = { ...a, fingerprint: "__proto__" };
     const diff = diffRuns(makeRun(LATER, [completed("headings", [proto])]), makeRun(EARLIER, [completed("headings", [])]));

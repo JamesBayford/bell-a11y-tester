@@ -13,4 +13,10 @@ describe("redactText", () => {
     expect(redactText(once)).toBe(once);
     expect(once.endsWith(".")).toBe(true);
   });
+
+  it("redacts parenthesised http and file URLs in error messages", () => {
+    expect(redactText("Navigation failed (https://example.test/a?token=secret) at file:///C:/x/page.html?q=1#f")).toBe(
+      "Navigation failed (https://example.test/a) at file:///C:/x/page.html",
+    );
+  });
 });

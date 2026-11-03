@@ -231,6 +231,43 @@ describe("runWidgetsCheck: menus and comboboxes", { timeout: 90_000 }, () => {
     expect(forbiddenKeys).toBe(0);
   });
 
+  it('aria-haspopup="true": probed as a listbox button when aria-controls is a listbox, as a menu when it is a menu, never twice', async () => {
+    menusPage(
+      "haspopup-true.html",
+      '<button id="acct" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acct-menu">Account</button>' +
+        '<div id="acct-menu" role="menu" aria-label="Account" hidden><button type="button" role="menuitem" tabindex="-1">Profile</button>' +
+        '<button type="button" role="menuitem" tabindex="-1">Billing</button></div>' +
+        '<button id="lang" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="lang-list" aria-label="Language">English</button>' +
+        '<ul id="lang-list" role="listbox" tabindex="-1" aria-label="Languages" hidden>' +
+        '<li id="lang-en" role="option" aria-selected="true">English</li><li id="lang-fr" role="option" aria-selected="false">French</li></ul>' +
+        "<script>(function () { var b = document.getElementById('lang'), l = document.getElementById('lang-list');" +
+        " var opts = function () { return Array.prototype.slice.call(l.querySelectorAll('[role=option]')); };" +
+        " var select = function (o) { opts().forEach(function (x) { x.setAttribute('aria-selected', String(x === o)); }); l.setAttribute('aria-activedescendant', o.id); };" +
+        " var close = function (refocus) { l.hidden = true; b.setAttribute('aria-expanded', 'false'); if (refocus) b.focus(); };" +
+        " b.addEventListener('click', function () { if (!l.hidden) { close(true); return; } l.hidden = false; b.setAttribute('aria-expanded', 'true');" +
+        " select(opts().filter(function (o) { return o.getAttribute('aria-selected') === 'true'; })[0] || opts()[0]); l.focus(); });" +
+        " l.addEventListener('keydown', function (e) { var a = opts(), i = a.indexOf(document.getElementById(l.getAttribute('aria-activedescendant') || ''));" +
+        " if (e.key === 'ArrowDown') { e.preventDefault(); select(a[Math.min(a.length - 1, i + 1)]); }" +
+        " if (e.key === 'Escape') { e.preventDefault(); close(true); } });" +
+        " l.addEventListener('blur', function () { close(false); }); })();</script>" +
+        MENU_SCRIPT,
+    );
+    const { result, driver, activated, forbiddenKeys } = await run("haspopup-true.html");
+    expect(result.issues).toEqual([]);
+    expect(judged(result)).toEqual([
+      ['Keyboard Enter on "Account"', "pass"],
+      ['Keyboard ArrowDown in menu "Account"', "pass"],
+      ['Enter on "Language"', "pass"],
+      ['Option "French" highlighted in "Language"', "pass"],
+    ]);
+    expect(actions(result).some((a) => a.includes('"Language"') && a.startsWith("Keyboard"))).toBe(false);
+    expect(actions(result).some((a) => a.endsWith("(restore)"))).toBe(false);
+    // Menu: Tab, Enter, Escape; listbox button: Tab, Enter, ArrowDown, Escape.
+    expect(driver.presses).toEqual(["Tab", "Enter", "Escape", "Tab", "Enter", "ArrowDown", "Escape"]);
+    expect(activated).toBe(0);
+    expect(forbiddenKeys).toBe(0);
+  });
+
   it("menu bar: its first item with a submenu is opened with Down Arrow only, never Enter or Space", async () => {
     menusPage(
       "menubar.html",

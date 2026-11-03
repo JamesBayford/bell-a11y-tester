@@ -113,8 +113,14 @@ const FIND_FN = `function (scopeSel) {
     comboboxes.push(c);
   });
   var listboxButtons = [];
+  function controlsListbox(el) {
+    var id = (el.getAttribute("aria-controls") || "").trim().split(/\\s+/)[0];
+    var home = el.getRootNode();
+    return id !== "" && typeof home.getElementById === "function" && role(home.getElementById(id)) === "listbox";
+  }
   all("[aria-haspopup]").forEach(function (el) {
-    if ((el.getAttribute("aria-haspopup") || "").trim().toLowerCase() !== "listbox") return;
+    var popup = (el.getAttribute("aria-haspopup") || "").trim().toLowerCase();
+    if (popup !== "listbox" && !(popup === "true" && controlsListbox(el))) return;
     var implicit = el.localName === "button" || (el.localName === "input" && ["button", "submit", "reset"].indexOf(el.type) !== -1);
     var r = role(el);
     if (r !== "button" && !(r === "" && implicit)) return;
@@ -799,7 +805,7 @@ export async function probeComboboxes(ctx: Ctx, comboboxes: Combobox[]): Promise
   }
 }
 
-/** Opens each aria-haspopup="listbox" button with Enter through NVDA, moves with Down Arrow, closes with Escape; never selects an option. */
+/** Opens each listbox button (aria-haspopup="listbox", or "true" controlling a listbox) with Enter through NVDA, moves with Down Arrow, closes with Escape; never selects an option. */
 export async function probeListboxButtons(ctx: Ctx, buttons: Found[]): Promise<void> {
   try {
     for (const b of buttons) await probeListboxButton(ctx, b);

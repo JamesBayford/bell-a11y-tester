@@ -145,10 +145,12 @@ describe("issuesFromAxeResults", () => {
     expect(issues[0]).toMatchObject({ message: "H22", expected: "D22", actual: "Fix this: Line one Line two" });
     expect(issues[1]?.actual).toBeUndefined();
     expect(info).toEqual(["2 violations, 0 needing review"]);
+    expect(issuesFromAxeResults(raw([rule()])).capped).toEqual([]);
   });
 
   it("maps incomplete results to needs-review and records scope and unlisted nodes", () => {
-    const { issues, info } = issuesFromAxeResults(raw([], [rule({ total: 4 })], true), { scope: "#main" });
+    const { issues, info, capped } = issuesFromAxeResults(raw([], [rule({ total: 4 })], true), { scope: "#main" });
+    expect(capped).toEqual(["axe/image-alt"]);
     expect(issues.map((i) => [i.ruleId, i.outcome, i.element?.selector])).toEqual([["axe/image-alt", "needs-review", "#a"]]);
     expect(issues[0]?.stepsToReproduce).toEqual(["Open the page", `Run axe-core ${axe.version} rule image-alt within #main`, "Inspect #a"]);
     expect(info).toEqual([
@@ -197,6 +199,7 @@ describe("runAxeCheck", () => {
   it("good page: completed with no issues", async () => {
     const result = await run(GOOD);
     expect(result).toMatchObject({ checkId: "axe", status: "completed", issues: [] });
+    expect(result).not.toHaveProperty("cappedRules");
     expect(result.transcript).toEqual([
       { index: 0, checkId: "axe", action: START_STEP, spoken: "", result: "info" },
       { index: 1, checkId: "axe", action: "0 violations, 0 needing review", spoken: "", result: "info" },
@@ -257,6 +260,7 @@ describe("runAxeCheck", () => {
     expect(issuesFor(result, "axe/image-alt").map((i) => i.element?.selector)).toEqual(["#i0", "#i1"]);
     expect(result.transcript.map((s) => s.action)).toContain("axe rule image-alt: 3 more elements not listed");
     expect(result.transcript.map((s) => s.action)).toContain("5 violations, 0 needing review");
+    expect(result.cappedRules).toEqual(["axe/image-alt"]);
   });
 
   it("ignores a page's own preconfigured window.axe and runs the bundled one", async () => {

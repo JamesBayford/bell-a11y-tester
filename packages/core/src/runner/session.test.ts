@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildExpectations } from "../ax/buildExpectations.js";
 import type { ActivateResult } from "../drivers/foregroundWindow.js";
 import type { FocusRecovery, NavKind, ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
-import { withSession, type SessionOptions } from "./session.js";
+import { emergencyStop, withSession, type SessionOptions } from "./session.js";
 
 const mocks = vi.hoisted(() => ({
   activate: vi.fn<(title: string, timeoutMs?: number) => Promise<ActivateResult>>(),
@@ -207,7 +207,7 @@ describe("withSession input validation", () => {
 describe("withSession navigation", () => {
   it("launches the browser without Playwright's own Ctrl+C handler, so cleanup can stop the screen reader", async () => {
     await withSession(opts(), async () => undefined);
-    expect(vi.mocked(chromium.launch).mock.calls[0]?.[0]).toMatchObject({ handleSIGINT: false });
+    expect(vi.mocked(chromium.launch).mock.calls[0]?.[0]).toMatchObject({ handleSIGINT: false, handleSIGHUP: false });
   });
 
   it("applies storageState cookies and reports authProfile as the basename only", async () => {
@@ -1017,5 +1017,24 @@ describe("withSession cleanup", () => {
   it("throws a cleanup error even when fn succeeds", async () => {
     const driver = new FakeDriver(log, { stop: new Error("stop failed") });
     await expect(withSession(opts({ driver }), async () => "ok")).rejects.toThrow("stop failed");
+  });
+});
+
+describe("emergencyStop", () => {
+  it("stops the active session's driver and closes its browser", async () => {
+    await withSession(opts(), async () => {
+      await emergencyStop();
+      expect(log).toEqual(["start", "focusWebContent", "stop", "browserClosed"]);
+      expect(browsers[0]?.isConnected()).toBe(false);
+    });
+  });
+
+  it("does nothing when no session is active", async () => {
+    await emergencyStop();
+    expect(log).toEqual([]);
+    await withSession(opts(), async () => undefined);
+    log.length = 0;
+    await emergencyStop();
+    expect(log).toEqual([]);
   });
 });

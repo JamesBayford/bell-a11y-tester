@@ -18,13 +18,35 @@ function normalizedUrl(url: string): string {
   return redacted;
 }
 
-export function historyKey(meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "component">): string {
+const TRACKING_PARAMS = new Set(["gclid", "fbclid", "msclkid", "mc_cid", "mc_eid", "_ga", "_gl", "yclid"]);
+
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Hash of the URL's query without tracking params, order-independent; undefined when nothing is left. */
+export function queryHash(url: string): string | undefined {
+  let params: URLSearchParams;
+  try {
+    params = new URL(url).searchParams;
+  } catch {
+    return undefined;
+  }
+  const kept = [...params]
+    .filter(([key]) => !key.toLowerCase().startsWith("utm_") && !TRACKING_PARAMS.has(key.toLowerCase()))
+    .sort(([ak, av], [bk, bv]) => compare(ak, bk) || compare(av, bv));
+  if (kept.length === 0) return undefined;
+  return createHash("sha256").update(new URLSearchParams(kept).toString()).digest("hex").slice(0, 12);
+}
+
+export function historyKey(
+  meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component">,
+): string {
   // Suffixes only when set, so keys of earlier runs are unchanged.
   const story = meta.storyId === undefined ? "" : `\nstory:${meta.storyId}`;
   const variant = meta.storyVariant === undefined ? "" : `\nvariant:${meta.storyVariant}`;
+  const query = meta.queryHash === undefined ? "" : `\nquery:${meta.queryHash}`;
   const component = meta.component === true ? "\ncomponent" : "";
   return createHash("sha256")
-    .update(`${normalizedUrl(meta.url)}\n${meta.scope ?? ""}${story}${variant}${component}`)
+    .update(`${normalizedUrl(meta.url)}\n${meta.scope ?? ""}${story}${variant}${query}${component}`)
     .digest("hex")
     .slice(0, 24);
 }

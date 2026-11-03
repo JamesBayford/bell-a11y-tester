@@ -126,10 +126,14 @@ const safeHelpUrl = (raw: string): string | undefined => {
 };
 
 /** Turns the in-page axe result into issues plus info transcript lines, dropping or capping untrusted fields. */
-export function issuesFromAxeResults(raw: AxePageResult, opts: { scope?: string | undefined } = {}): { issues: Issue[]; info: string[] } {
+export function issuesFromAxeResults(
+  raw: AxePageResult,
+  opts: { scope?: string | undefined } = {},
+): { issues: Issue[]; info: string[]; capped: string[] } {
   const { scope } = opts;
   const issues: Issue[] = [];
   const info: string[] = [];
+  const capped: string[] = [];
   const totals = { violations: 0, incomplete: 0 };
   let ignored = 0;
   const add = (r: AxeRuleResult, incomplete: boolean) => {
@@ -169,7 +173,10 @@ export function issuesFromAxeResults(raw: AxePageResult, opts: { scope?: string 
         ...(helpUrl !== undefined && { helpUrl }),
       });
     }
-    if (r.total > r.nodes.length) info.push(`axe rule ${r.id}: ${r.total - r.nodes.length} more elements not listed`);
+    if (r.total > r.nodes.length) {
+      info.push(`axe rule ${r.id}: ${r.total - r.nodes.length} more elements not listed`);
+      if (!capped.includes(rule.id)) capped.push(rule.id);
+    }
     totals[incomplete ? "incomplete" : "violations"] += r.total;
   };
   for (const r of raw.violations) add(r, false);
@@ -178,10 +185,15 @@ export function issuesFromAxeResults(raw: AxePageResult, opts: { scope?: string 
   if (ignored > 0) info.push(`${ignored} axe results ignored (unexpected rule id)`);
   info.push(`${totals.violations} violations, ${totals.incomplete} needing review`);
   if (raw.hasFrames) info.push("Content inside iframes was not checked by axe");
-  return { issues, info };
+  return { issues, info, capped };
 }
 
-async function check(session: Session, transcript: TranscriptStep[], maxNodes: number, timeoutMs: number): Promise<Issue[]> {
+async function check(
+  session: Session,
+  transcript: TranscriptStep[],
+  maxNodes: number,
+  timeoutMs: number,
+): Promise<{ issues: Issue[]; capped: string[] }> {
   const { page, scope } = session;
   const info = (action: string) => transcript.push({ index: transcript.length, checkId: "axe", action, spoken: "", result: "info" });
   info(`axe-core ${axe.version} (WCAG 2.1 A/AA + best practice; region rule handled by the landmarks check)`);
@@ -200,7 +212,7 @@ async function check(session: Session, transcript: TranscriptStep[], maxNodes: n
 
   const out = issuesFromAxeResults(result, { scope });
   for (const line of out.info) info(line);
-  return out.issues;
+  return { issues: out.issues, capped: out.capped };
 }
 
 function positiveInteger(name: string, value: number): number {
@@ -222,8 +234,8 @@ export async function runAxeCheck(session: Session, opts: AxeOptions = {}): Prom
   const { maxNodesPerRule, timeoutMs } = validateAxeOptions(opts);
   const transcript: TranscriptStep[] = [];
   try {
-    const issues = await check(session, transcript, maxNodesPerRule, timeoutMs);
-    return { checkId: "axe", status: "completed", transcript, issues };
+    const { issues, capped } = await check(session, transcript, maxNodesPerRule, timeoutMs);
+    return { checkId: "axe", status: "completed", transcript, issues, ...(capped.length > 0 && { cappedRules: capped }) };
   } catch (error) {
     // First line only, so stacks or quoted page text never reach the report.
     const message = error instanceof Error ? (error.message.split("\n")[0] ?? "").slice(0, MAX_TEXT) : "";

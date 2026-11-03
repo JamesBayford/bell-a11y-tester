@@ -1,10 +1,7 @@
 import type { RunDiff } from "../history/diff.js";
 import { RULES } from "../rules/rules.js";
 import { WCAG21_AA } from "../standards/wcag21.js";
-import { redactUrl } from "../util/redactUrl.js";
-
-// Check errors can quote raw browser messages, which may contain page URLs with tokens.
-const redactUrlsInText = (text: string) => text.replace(/\b(?:https?|file):\/\/[^\s"'<>)]+/gi, (url) => redactUrl(url));
+import { redactText } from "../util/redactText.js";
 import {
   CHECK_IDS,
   SEVERITIES,
@@ -93,6 +90,8 @@ export interface ReportModel {
   summary: ReportSummary;
   issues: ReportIssue[];
   fixed: FixedIssue[];
+  /** Issues from capped rules left uncompared (not fixed, not new); 0 without a compared diff. */
+  cappedNotCompared: number;
   criteria: CriterionRow[];
   /** Indexes into ReportModel.issues with outcome needs-review. */
   needsReview: number[];
@@ -128,6 +127,7 @@ export const EQUIVALENT_RULES: readonly (readonly string[])[] = [
   ["heading-empty", "axe/empty-heading"],
   ["heading-level-skipped", "axe/heading-order"],
   ["heading-no-h1", "axe/page-has-heading-one"],
+  ["page-title-missing", "axe/document-title"],
   ["landmark-no-main", "axe/landmark-one-main"],
   ["landmark-duplicate-unlabelled", "axe/landmark-unique"],
   ["dialog-no-name", "axe/aria-dialog-name"],
@@ -137,6 +137,8 @@ const EQUIVALENCE_SETS: readonly ReadonlySet<string>[] = EQUIVALENT_RULES.map((i
 const PAGE_LEVEL_RULES: ReadonlySet<string> = new Set([
   "heading-no-h1",
   "axe/page-has-heading-one",
+  "page-title-missing",
+  "axe/document-title",
   "landmark-no-main",
   "axe/landmark-one-main",
 ]);
@@ -146,6 +148,7 @@ export const COMPONENT_EXCLUDED_RULES: ReadonlySet<string> = new Set([
   "heading-no-h1",
   "heading-multiple-h1",
   "page-title-descriptive",
+  "page-title-missing",
   "landmark-no-main",
   "content-outside-landmark",
   "axe/landmark-one-main",
@@ -324,7 +327,7 @@ export function buildReportModel(run: RunResult, diff?: RunDiff): ReportModel {
   const checks: ReportCheck[] = run.results.map((r) => ({
     checkId: r.checkId,
     status: r.status,
-    ...(r.error !== undefined && { error: redactUrlsInText(r.error) }),
+    ...(r.error !== undefined && { error: redactText(r.error) }),
     issueCount: r.issues.length,
     transcript: r.transcript,
   }));
@@ -411,6 +414,7 @@ export function buildReportModel(run: RunResult, diff?: RunDiff): ReportModel {
     },
     issues,
     fixed,
+    cappedNotCompared: diff?.compared === true ? (diff.cappedNotCompared ?? 0) : 0,
     criteria,
     needsReview,
     notes,

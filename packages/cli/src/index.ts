@@ -6,6 +6,7 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
   NvdaDriver,
   VERSION,
+  emergencyStop,
   redactUrl,
   resolveStorybookUrl,
   runAudit,
@@ -57,8 +58,9 @@ Options:
 
 Windows only. The browser window is always visible because NVDA has to read it.
 
-Ctrl+C once asks to stop, but checks cannot be cancelled yet: the audit runs to the end,
-then shuts NVDA and the browser down. Ctrl+C twice forces exit (130) and may leave NVDA running.
+Ctrl+C (or Ctrl+Break) once asks to stop, but checks cannot be cancelled yet: the audit runs to
+the end, then shuts NVDA and the browser down. Pressing it twice forces exit (130) and may leave
+NVDA running. Closing the terminal stops NVDA and the browser at once (exit 129).
 
 Exit codes:
   0  completed with no "fail" issues and no errored checks
@@ -227,6 +229,43 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
   return errored || failed ? 1 : 0;
 }
 
+const STOP_MESSAGE = "Finishing the audit, then shutting down… (press Ctrl+C again to force)";
+
+/** Ctrl+C / Ctrl+Break: first asks to stop, second forces exit 130. SIGHUP (terminal closed): runs onHangup once, then exit 129. Returns a remover. */
+export function installStopHandlers(
+  proc: Pick<NodeJS.EventEmitter, "on" | "off">,
+  stderr: (s: string) => void,
+  exit: (code: number) => void,
+  onHangup: () => Promise<void>,
+): () => void {
+  let stopping = false;
+  let hungUp = false;
+  const onPress = () => {
+    if (stopping) {
+      exit(130);
+      return;
+    }
+    stopping = true;
+    stderr(STOP_MESSAGE);
+  };
+  // No message: the terminal is gone, so writing to it may fail. Windows kills Node a few seconds later.
+  const onHup = () => {
+    if (hungUp) return;
+    hungUp = true;
+    stopping = true;
+    const done = () => exit(129);
+    onHangup().then(done, done);
+  };
+  proc.on("SIGINT", onPress);
+  proc.on("SIGBREAK", onPress);
+  proc.on("SIGHUP", onHup);
+  return () => {
+    proc.off("SIGINT", onPress);
+    proc.off("SIGBREAK", onPress);
+    proc.off("SIGHUP", onHup);
+  };
+}
+
 // realpath so npm's bin symlinks/shims still match this module
 const isEntry = (() => {
   try {
@@ -236,11 +275,15 @@ const isEntry = (() => {
   }
 })();
 if (isEntry) {
-  let stopping = false;
-  process.on("SIGINT", () => {
-    if (stopping) process.exit(130);
-    stopping = true;
-    process.stderr.write("Finishing the audit, then shutting down… (press Ctrl+C again to force)\n");
-  });
-  process.exitCode = await main(process.argv.slice(2));
+  const removeStopHandlers = installStopHandlers(
+    process,
+    (s) => process.stderr.write(`${s}\n`),
+    (code) => process.exit(code),
+    emergencyStop,
+  );
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } finally {
+    removeStopHandlers();
+  }
 }

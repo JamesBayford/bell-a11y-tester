@@ -82,6 +82,8 @@ export interface CheckResult {
   error?: string;
   transcript: readonly TranscriptStep[];
   issues: readonly Issue[];
+  /** Rule ids with more results than were listed (e.g. axe maxNodesPerRule). */
+  cappedRules?: readonly string[];
 }
 
 export interface RunMeta {
@@ -92,6 +94,8 @@ export interface RunMeta {
   storyId?: string;
   /** Hash of the story URL's args and globals; the raw values are never stored. */
   storyVariant?: string;
+  /** Hash of the page URL's query minus tracking params (non-Storybook pages); the raw query is never stored. */
+  queryHash?: string;
   /** Page-level rules were not reported. */
   component?: boolean;
   checks: readonly CheckId[];

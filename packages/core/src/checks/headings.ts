@@ -192,16 +192,19 @@ async function check(session: Session, transcript: TranscriptStep[]): Promise<Is
     const title = redactText((await page.title()).trim()).slice(0, MAX_TITLE);
     const titleSteps = ["Open the page in Chrome with NVDA running", "Press NVDA+T to hear the page title, or read the browser tab"];
     issues.push(
-      makeIssue(
-        "page-title-descriptive",
-        title === ""
-          ? { message: "The page has no title.", expected: "a descriptive <title>", stepsToReproduce: titleSteps, transcriptRefs: [] }
-          : {
-              message: `Confirm the page title describes the page: "${title}"`,
-              stepsToReproduce: [...titleSteps, "Check the title identifies this page's topic or purpose"],
-              transcriptRefs: [],
-            },
-      ),
+      title === ""
+        ? makeIssue("page-title-missing", {
+            message: "The page has no title.",
+            expected: "a descriptive <title>",
+            actual: "no title",
+            stepsToReproduce: titleSteps,
+            transcriptRefs: [],
+          })
+        : makeIssue("page-title-descriptive", {
+            message: `Confirm the page title describes the page: "${title}"`,
+            stepsToReproduce: [...titleSteps, "Check the title identifies this page's topic or purpose"],
+            transcriptRefs: [],
+          }),
     );
   }
 

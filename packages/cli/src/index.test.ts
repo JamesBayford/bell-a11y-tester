@@ -1,7 +1,8 @@
+import { EventEmitter } from "node:events";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { VERSION, type AuditResult, type CheckResult, type Issue, type ScreenReaderDriver } from "@bell-a11y/core";
-import { main, type CliDeps } from "./index.js";
+import { installStopHandlers, main, type CliDeps } from "./index.js";
 
 const CWD = path.resolve("/work/site");
 
@@ -366,5 +367,69 @@ describe("main: output", () => {
       `History: ${path.join(CWD, "hist", "run.json")}`,
       "Note: Screenshots were capped at 50.",
     ]);
+  });
+});
+
+describe("installStopHandlers", () => {
+  function stopSetup() {
+    const proc = new EventEmitter();
+    const err: string[] = [];
+    const exit = vi.fn<(code: number) => void>();
+    let settle: () => void = () => undefined;
+    const onHangup = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const remove = installStopHandlers(proc, (s) => err.push(s), exit, onHangup);
+    return { proc, err, exit, onHangup, settle: () => settle(), remove };
+  }
+
+  for (const signal of ["SIGINT", "SIGBREAK"]) {
+    it(`${signal} once asks to stop, twice forces exit 130`, () => {
+      const t = stopSetup();
+      t.proc.emit(signal);
+      expect(t.exit).not.toHaveBeenCalled();
+      expect(t.err).toEqual(["Finishing the audit, then shutting down… (press Ctrl+C again to force)"]);
+      t.proc.emit(signal);
+      expect(t.exit).toHaveBeenCalledExactlyOnceWith(130);
+    });
+  }
+
+  it("SIGINT then SIGBREAK forces exit", () => {
+    const t = stopSetup();
+    t.proc.emit("SIGINT");
+    t.proc.emit("SIGBREAK");
+    expect(t.exit).toHaveBeenCalledExactlyOnceWith(130);
+  });
+
+  it("SIGHUP runs onHangup once without writing, then exits 129 after it settles", async () => {
+    const t = stopSetup();
+    t.proc.emit("SIGHUP");
+    t.proc.emit("SIGHUP");
+    expect(t.onHangup).toHaveBeenCalledOnce();
+    expect(t.exit).not.toHaveBeenCalled();
+    t.settle();
+    await vi.waitFor(() => expect(t.exit).toHaveBeenCalledExactlyOnceWith(129));
+    t.proc.emit("SIGHUP");
+    expect(t.onHangup).toHaveBeenCalledOnce();
+    expect(t.exit).toHaveBeenCalledOnce();
+    expect(t.err).toEqual([]);
+  });
+
+  it("SIGHUP still exits 129 when onHangup rejects", async () => {
+    const proc = new EventEmitter();
+    const exit = vi.fn<(code: number) => void>();
+    installStopHandlers(proc, () => undefined, exit, () => Promise.reject(new Error("stop failed")));
+    proc.emit("SIGHUP");
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledExactlyOnceWith(129));
+  });
+
+  it("removes all its listeners", () => {
+    const t = stopSetup();
+    for (const signal of ["SIGINT", "SIGBREAK", "SIGHUP"]) expect(t.proc.listenerCount(signal)).toBe(1);
+    t.remove();
+    for (const signal of ["SIGINT", "SIGBREAK", "SIGHUP"]) expect(t.proc.listenerCount(signal)).toBe(0);
   });
 });
