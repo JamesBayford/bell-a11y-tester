@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SEVERITIES, type CheckResult, type Outcome, type Severity, type TranscriptStep } from "../types.js";
@@ -16,10 +16,98 @@ import {
 export interface RenderOptions {
   /** Keyed by issue screenshotPath. */
   screenshots?: ReadonlyMap<string, Uint8Array>;
+  /** Base of the exported feedback file name, e.g. the report folder name. */
+  feedbackName?: string;
 }
 
+/** Early-stage tuning: testers flag false positives and export them for the tool's developers. */
+export const REVIEW_CONTROLS = true;
+
 const SCREENSHOT_PATH = /^screenshots\/[0-9a-f]{16}\.png$/;
-const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+// Runs only in the saved report; data comes from the JSON block below, never from the page under test.
+const REVIEW_SCRIPT = `(function () {
+  var dataEl = document.getElementById("review-data");
+  if (!dataEl) return;
+  var data = JSON.parse(dataEl.textContent);
+  var key = "bell-a11y-review:" + data.runKey;
+  var state = {};
+  try { state = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (e) { state = {}; }
+  var status = document.getElementById("review-status");
+  var hideBox = document.getElementById("hide-dismissed");
+  function dismissed(s) { return !!s && (s.verdict === "false-positive" || s.verdict === "fine"); }
+  function reviewed(s) { return !!s && (!!s.verdict || !!(s.comment || "").trim()); }
+  function applyHide() {
+    var articles = document.querySelectorAll("article.issue");
+    for (var i = 0; i < articles.length; i++) {
+      var a = articles[i];
+      var d = dismissed(state[a.getAttribute("data-issue")]);
+      a.classList.toggle("dismissed", d);
+      a.hidden = hideBox.checked && d && !a.contains(document.activeElement);
+    }
+  }
+  function update() {
+    var n = 0, d = 0;
+    Object.keys(state).forEach(function (k) { if (reviewed(state[k])) n++; if (dismissed(state[k])) d++; });
+    document.getElementById("review-count").textContent = n + " reviewed, " + d + " dismissed";
+    applyHide();
+  }
+  function save() {
+    try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) { /* private mode: reviews last until the tab closes */ }
+    update();
+  }
+  function set(id, field, value) {
+    var s = state[id] || {};
+    s[field] = value;
+    state[id] = s;
+    save();
+  }
+  var sets = document.querySelectorAll("fieldset.review");
+  for (var i = 0; i < sets.length; i++) {
+    (function (fs) {
+      var id = fs.getAttribute("data-issue");
+      var s = state[id] || {};
+      var radios = fs.querySelectorAll("input[type=radio]");
+      for (var j = 0; j < radios.length; j++) {
+        (function (r) {
+          r.checked = r.value === s.verdict;
+          r.addEventListener("change", function () { set(id, "verdict", r.value); });
+        })(radios[j]);
+      }
+      var ta = fs.querySelector("textarea");
+      ta.value = s.comment || "";
+      ta.addEventListener("input", function () { set(id, "comment", ta.value); });
+    })(sets[i]);
+  }
+  hideBox.addEventListener("change", applyHide);
+  document.getElementById("export-feedback").addEventListener("click", function () {
+    var items = data.issues.filter(function (i) { return reviewed(state[i.issueNumber]); }).map(function (i) {
+      var s = state[i.issueNumber];
+      var out = { verdict: s.verdict || "none", comment: (s.comment || "").trim() };
+      Object.keys(i).forEach(function (k) { out[k] = i[k]; });
+      return out;
+    });
+    if (items.length === 0) {
+      status.textContent = "Nothing to export yet. Choose a verdict or write a comment on at least one issue.";
+      return;
+    }
+    var out = {};
+    Object.keys(data.meta).forEach(function (k) { out[k] = data.meta[k]; });
+    out.exportedAt = new Date().toISOString();
+    out.items = items;
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }));
+    a.download = data.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    status.textContent = "Saved " + items.length + " reviewed issue(s) to " + data.fileName + " in your Downloads folder.";
+  });
+  update();
+})();`;
+const REVIEW_SCRIPT_HASH = createHash("sha256").update(REVIEW_SCRIPT, "utf8").digest("base64");
+const CSP_BASE = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+const CSP = REVIEW_CONTROLS ? `${CSP_BASE}; script-src 'sha256-${REVIEW_SCRIPT_HASH}'` : CSP_BASE;
 
 const STATUS_LABEL: Record<CriterionStatus, string> = {
   fail: "Fail",
@@ -56,6 +144,14 @@ dt{font-weight:600}
 dd{margin:0 0 .5rem 1rem}
 pre{white-space:pre-wrap;word-break:break-all;background:#f3f3f3;padding:.5rem;margin:0}
 img{max-width:100%;height:auto;border:1px solid #767676}
+fieldset.review{border:1px solid #767676;margin:.5rem 0 1rem;padding:.5rem .75rem}
+fieldset.review legend{font-weight:600}
+fieldset.review label{display:block;margin:.15rem 0}
+fieldset.review textarea{width:100%;box-sizing:border-box;min-height:3.5rem;font:inherit}
+.review-bar{border:2px solid #0b57d0;background:#eef3fd;padding:.25rem 1rem 1rem}
+.review-bar button{font:inherit;padding:.35rem 1rem}
+.issue.dismissed{opacity:.6}
+.issue.dismissed:focus-within{opacity:1}
 `;
 
 class Safe {
@@ -180,6 +276,78 @@ function renderTranscriptStep(s: TranscriptStep): Safe {
   return html`<li>Action: ${s.action}. Heard: ${s.spoken === "" ? "(nothing)" : s.spoken}.${s.expected !== undefined && html` Expected: ${s.expected}.`} Result: ${STEP_RESULT_LABEL[s.result]}.</li>`;
 }
 
+const VERDICTS: [string, string][] = [
+  ["real", "Real issue (the tool is right)"],
+  ["false-positive", "False positive (the tool is wrong)"],
+  ["fine", "Fine after manual review"],
+];
+
+function renderReviewControls(n: number): Safe {
+  return html`<fieldset class="review" data-issue="${n}"><legend>Your review of issue ${n}</legend>
+${VERDICTS.map(([value, label]) => html`<label><input type="radio" name="review-${n}" value="${value}"> ${label}</label>`)}
+<label for="review-${n}-comment">Why? (especially for false positives)</label>
+<textarea id="review-${n}-comment"></textarea></fieldset>`;
+}
+
+function renderReviewBar(model: ReportModel): Safe {
+  if (!REVIEW_CONTROLS || model.issues.length === 0) return html``;
+  return html`<section class="review-bar" aria-labelledby="review-bar-h"><h2 id="review-bar-h">Review this report</h2>
+<p>Under each issue, mark it as a real issue, a false positive or fine after manual review, and say why. Your answers are kept in this browser. Then export them and share the file so the tool can be improved.</p>
+<p><button type="button" id="export-feedback">Export feedback</button> <span id="review-count"></span></p>
+<p><label><input type="checkbox" id="hide-dismissed"> Hide dismissed issues (false positives and fine after review)</label></p>
+<p id="review-status" role="status"></p></section>`;
+}
+
+// Everything a developer needs to judge a flagged issue without re-running the test.
+function reviewData(model: ReportModel, feedbackName: string): string {
+  const issues = model.issues.map((r, index) => {
+    const { issue } = r;
+    const transcript = model.checks.find((c) => c.checkId === issue.checkId)?.transcript ?? [];
+    return {
+      issueNumber: String(index + 1),
+      ruleId: issue.ruleId,
+      ruleTitle: r.ruleTitle,
+      checkId: issue.checkId,
+      outcome: issue.outcome,
+      severity: r.severity,
+      message: issue.message,
+      ...(issue.expected !== undefined && { expected: issue.expected }),
+      ...(issue.actual !== undefined && { actual: issue.actual }),
+      ...(issue.element?.selector !== undefined && { selector: issue.element.selector }),
+      ...(issue.element?.html !== undefined && { elementHtml: issue.element.html }),
+      transcript: issue.transcriptRefs
+        .map((ref) => transcript[ref])
+        .filter((s): s is TranscriptStep => s !== undefined)
+        .map((s) => ({ action: s.action, spoken: s.spoken, ...(s.expected !== undefined && { expected: s.expected }), result: s.result })),
+      alsoReportedBy: r.alsoReportedBy.map((m) => m.ruleId),
+    };
+  });
+  const m = model.meta;
+  const data = {
+    runKey: `${m.startedAt}|${redactUrl(m.url)}`,
+    fileName: `bell-a11y-feedback-${feedbackName}.json`,
+    meta: {
+      schema: 1,
+      tool: "bell-a11y",
+      toolVersion: m.toolVersion,
+      url: redactUrl(m.url),
+      ...(m.scope !== undefined && { scope: m.scope }),
+      startedAt: m.startedAt,
+      checks: m.checks,
+      screenReader: `${m.screenReader.name} ${m.screenReader.version}`,
+      notes: model.notes,
+    },
+    issues,
+  };
+  // "<" escaped so no value can close the script element.
+  return JSON.stringify(data).replace(/</g, "\\u003c");
+}
+
+const feedbackSlug = (name: string | undefined, startedAt: string): string => {
+  const slug = (name ?? startedAt).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100);
+  return slug === "" ? "report" : slug;
+};
+
 function renderIssue(model: ReportModel, r: ReportIssue, index: number, shots: ReadonlyMap<string, Uint8Array> | undefined): Safe {
   const { issue } = r;
   const n = index + 1;
@@ -189,7 +357,7 @@ function renderIssue(model: ReportModel, r: ReportIssue, index: number, shots: R
   const steps = issue.transcriptRefs.map((ref) => transcript[ref]).filter((s): s is TranscriptStep => s !== undefined);
   const field = (label: string, value: Part) => html`<dt>${label}</dt><dd>${value}</dd>`;
   const alt = selector === undefined ? "Screenshot of the page" : `Screenshot highlighting ${selector}`;
-  return html`<article class="issue" id="issue-${n}" aria-labelledby="issue-${n}-h">
+  return html`<article class="issue" id="issue-${n}" data-issue="${n}" aria-labelledby="issue-${n}-h">
 <h3 id="issue-${n}-h">Issue ${n}: ${r.ruleTitle}</h3>
 <p><span class="badge outcome-${issue.outcome}">${OUTCOME_LABEL[issue.outcome]}</span> <span class="badge">Severity: ${SEVERITY_LABEL[r.severity]}</span>${r.history !== undefined && html` <span class="badge">${HISTORY_LABEL[r.history]}</span>`}</p>
 <dl>
@@ -206,7 +374,7 @@ ${issue.stepsToReproduce.length > 0 && field("Steps to reproduce", html`<ol>${is
 ${steps.length > 0 && field("Screen reader transcript", html`<ol>${steps.map(renderTranscriptStep)}</ol>`)}
 ${r.alsoReportedBy.length > 0 && field("Also reported by", html`<ul>${r.alsoReportedBy.map((m) => html`<li>${m.ruleId} (${m.checkId} check)</li>`)}</ul>`)}
 ${issue.helpUrl !== undefined && field("More information", link(issue.helpUrl, issue.helpUrl))}
-</dl></article>`;
+</dl>${REVIEW_CONTROLS && renderReviewControls(n)}</article>`;
 }
 
 function renderIssues(model: ReportModel, shots: ReadonlyMap<string, Uint8Array> | undefined): Safe {
@@ -239,11 +407,18 @@ export function renderReportHtml(model: ReportModel, opts: RenderOptions = {}): 
 ${renderMeta(model)}
 ${renderProblems(model)}
 ${renderSummary(model)}
+${renderReviewBar(model)}
 ${renderReview(model)}
 ${renderCriteria(model)}
 ${renderIssues(model, opts.screenshots)}
 ${renderFixed(model)}
-</main></body></html>
+</main>${
+    REVIEW_CONTROLS &&
+    model.issues.length > 0 &&
+    html`
+<script type="application/json" id="review-data">${new Safe(reviewData(model, feedbackSlug(opts.feedbackName, model.meta.startedAt)))}</script>
+<script>${new Safe(REVIEW_SCRIPT)}</script>`
+  }</body></html>
 `;
   return `<!doctype html>\n${doc.text}`;
 }
@@ -265,7 +440,7 @@ export async function writeReport(model: ReportModel, outDir: string): Promise<s
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   await mkdir(outDir, { recursive: true });
   try {
-    await writeFile(tmp, renderReportHtml(model, { screenshots }), "utf8");
+    await writeFile(tmp, renderReportHtml(model, { screenshots, feedbackName: path.basename(outDir) }), "utf8");
     await rename(tmp, file);
   } catch (error) {
     await unlink(tmp).catch(() => undefined);

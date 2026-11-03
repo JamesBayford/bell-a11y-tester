@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runAxeCheck } from "../checks/axe.js";
 import { makeIssue, makeIssueFromRule } from "../checks/issue.js";
@@ -21,6 +24,10 @@ const ESC_IMG = "&quot;&gt;&lt;img src=x onerror=alert(1)&gt;";
 const ESC_PAYLOAD = `${ESC_SCRIPT}${ESC_IMG}${JS_URL}`;
 const SHOT = "screenshots/0123456789abcdef.png";
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const OWN_SCRIPTS = /\n<script type="application\/json" id="review-data">[\s\S]*?<\/script>\n<script>[\s\S]*?<\/script>/;
+const withoutOwnScripts = (html: string): string => html.replace(OWN_SCRIPTS, "");
+const reviewDataBlock = (html: string): string => /<script type="application\/json" id="review-data">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
 
 // The report self-test is DOM only; any screen reader navigation fails the test.
 class NoSpeechDriver implements ScreenReaderDriver {
@@ -151,7 +158,10 @@ function xssModel() {
 
 describe("renderReportHtml", () => {
   it("escapes every untrusted field and never emits script, raw tags or javascript: links", () => {
-    const html = renderReportHtml(xssModel(), { screenshots: new Map([[SHOT, PNG]]) });
+    const full = renderReportHtml(xssModel(), { screenshots: new Map([[SHOT, PNG]]) });
+    const data = reviewDataBlock(full);
+    expect(data).not.toContain("<");
+    const html = withoutOwnScripts(full);
     expect(html.toLowerCase()).not.toContain("<script");
     expect(html).not.toContain("<img src=x");
     expect(html.replaceAll("&lt;img src=x onerror=alert(1)&gt;", "")).not.toContain("onerror");
@@ -168,11 +178,14 @@ describe("renderReportHtml", () => {
     expect(fixedSection).toContain(`${ESC_PAYLOAD} <code>${ESC_PAYLOAD}</code>`);
   });
 
-  it("has the CSP meta, no script tag and only https, in-page or data: URLs", () => {
-    const html = renderReportHtml(xssModel(), { screenshots: new Map([[SHOT, PNG]]) });
-    expect(html).toContain(
-      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`,
+  it("has the CSP meta, only its own hashed review script and only https, in-page or data: URLs", () => {
+    const full = renderReportHtml(xssModel(), { screenshots: new Map([[SHOT, PNG]]) });
+    const script = /<script>([\s\S]*?)<\/script>/.exec(full)?.[1] ?? "";
+    const hash = createHash("sha256").update(script, "utf8").digest("base64");
+    expect(full).toContain(
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; script-src 'sha256-${hash}'">`,
     );
+    const html = withoutOwnScripts(full);
     expect(html.toLowerCase()).not.toContain("<script");
     expect(html).not.toMatch(/(src|href)="http:/i);
     const hrefs = [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1] ?? "");
@@ -320,8 +333,65 @@ describe("writeReport", () => {
     expect(count(html, "<img ")).toBe(1);
     expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
     expect(html).not.toContain("AQID");
-    expect(html).toBe(renderReportHtml(model, { screenshots: new Map([[SHOT, PNG]]) }));
+    expect(html).toBe(renderReportHtml(model, { screenshots: new Map([[SHOT, PNG]]), feedbackName: "out" }));
   });
+
+  it("lets a reviewer mark issues, keeps answers after reload and exports them as JSON", async () => {
+    const outDir = path.join(tmp, "2026-11-03_143005_components-tabs-playground");
+    const model = buildReportModel(
+      makeRun([
+        result("tabOrder", [issue("focus-no-name", "#a"), issue("focus-no-name", "#b", { transcriptRefs: [0] })], {
+          transcript: [{ index: 0, checkId: "tabOrder", action: "Tab", spoken: "button", expected: "a name", result: "fail" }],
+        }),
+      ]),
+    );
+    const file = await writeReport(model, outDir);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ acceptDownloads: true });
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await page.goto(pathToFileURL(file).href);
+      await page.getByRole("button", { name: "Export feedback" }).click();
+      expect(await page.locator("#review-status").textContent()).toMatch(/Nothing to export yet/);
+
+      const fp = () => page.getByRole("group", { name: "Your review of issue 2" }).getByLabel("False positive (the tool is wrong)");
+      await fp().check();
+      await page.getByLabel("Why? (especially for false positives)").nth(1).fill("The button has a visible label.");
+      await page.reload();
+      expect(await fp().isChecked()).toBe(true);
+      expect(await page.locator("#review-count").textContent()).toBe("1 reviewed, 1 dismissed");
+
+      await page.getByLabel("Hide dismissed issues (false positives and fine after review)").check();
+      expect(await page.locator("#issue-2").isHidden()).toBe(true);
+      expect(await page.locator("#issue-1").isVisible()).toBe(true);
+
+      const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export feedback" }).click()]);
+      expect(download.suggestedFilename()).toBe("bell-a11y-feedback-2026-11-03_143005_components-tabs-playground.json");
+      const exported = JSON.parse(await readFile((await download.path()) ?? "", "utf8")) as Record<string, unknown>;
+      expect(exported).toMatchObject({
+        schema: 1,
+        tool: "bell-a11y",
+        items: [
+          {
+            issueNumber: "2",
+            verdict: "false-positive",
+            comment: "The button has a visible label.",
+            ruleId: "focus-no-name",
+            checkId: "tabOrder",
+            selector: "#b",
+            transcript: [{ action: "Tab", spoken: "button", expected: "a name", result: "fail" }],
+          },
+        ],
+      });
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 
   it("requires an absolute outDir", async () => {
     await expect(writeReport(sampleModel(), "relative/out")).rejects.toThrow("outDir must be an absolute path");
