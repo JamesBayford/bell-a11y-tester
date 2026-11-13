@@ -246,8 +246,8 @@ describe("renderReportHtml", () => {
     const html = renderReportHtml(model);
     expect(model.criteria).toHaveLength(50);
     expect(count(html, '<th scope="row">')).toBe(50);
-    expect(count(html, '<th scope="col">')).toBe(8);
-    expect(html).toContain("<caption>");
+    expect(count(html, '<th scope="col">')).toBe(16);
+    expect(count(html, "<caption>")).toBe(2);
     const linked = model.criteria.flatMap((c) => c.issueIndexes);
     expect(linked.length).toBeGreaterThan(0);
     for (const i of linked) {
@@ -255,6 +255,24 @@ describe("renderReportHtml", () => {
       expect(html).toContain(`id="issue-${i + 1}"`);
     }
     expect(html).toMatch(/<th scope="row"><a href="https:\/\/www\.w3\.org\/[^"]+" rel="noopener noreferrer">4\.1\.2 /);
+  });
+
+  it("shows checked criteria first and collapses untested ones without issues into a drop-down", () => {
+    const model = sampleModel();
+    const html = renderReportHtml(model);
+    const untested = model.criteria.filter(
+      (c) => (c.status === "not-checked" || c.status === "always-satisfied") && c.issueIndexes.length === 0,
+    );
+    expect(untested.length).toBeGreaterThan(0);
+    const open = html.slice(html.indexOf('id="criteria-h"'), html.indexOf('<details class="criteria-manual">'));
+    const collapsed = html.slice(html.indexOf('<details class="criteria-manual">'), html.indexOf("</details>", html.indexOf('<details class="criteria-manual">')));
+    expect(collapsed).toContain(`<summary>Not checked by the tool: ${untested.length} criteria to verify manually</summary>`);
+    expect(count(collapsed, '<th scope="row">')).toBe(untested.length);
+    expect(count(open, '<th scope="row">')).toBe(50 - untested.length);
+    expect(open).toContain(">Fail</span>");
+    expect(open).toContain(">Needs manual review</span>");
+    expect(open).not.toContain(">Not checked (manual review needed)</span>");
+    expect(collapsed).toContain(">Always satisfied (obsolete criterion, see WCAG 2.1 errata)</span>");
   });
 
   it("renders issue details, steps, transcript and the needs-review list", () => {

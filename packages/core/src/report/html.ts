@@ -195,6 +195,8 @@ button.accept{font:inherit;padding:.35rem 1rem;margin:.25rem 0 .75rem}
 button.accept[aria-pressed=true]{background:#e6f4ea;color:#0d5223;border:2px solid #0d5223}
 .issue-group details{margin:.5rem 0}
 .issue-group summary{cursor:pointer;font-weight:600;padding:.25rem 0}
+.criteria-manual{margin:1rem 0}
+.criteria-manual summary{cursor:pointer;font-weight:600;padding:.25rem 0}
 `;
 
 class Safe {
@@ -320,14 +322,24 @@ function countCell(model: ReportModel, row: CriterionRow, outcome: Outcome, coun
 }
 
 function renderCriteria(model: ReportModel): Safe {
-  const rows = model.criteria.map(
-    (r) => html`<tr><th scope="row">${link(r.understandingUrl, `${r.sc} ${r.name}`)}</th><td>${r.level}</td><td>${r.en301549}</td><td>${r.aodaRequired ? "Yes" : "No"}</td><td><span class="status status-${r.status}">${STATUS_LABEL[r.status]}</span></td>${countCell(model, r, "fail", r.failCount)}${countCell(model, r, "needs-review", r.needsReviewCount)}${countCell(model, r, "advisory", r.advisoryCount)}</tr>`,
-  );
+  const row = (r: CriterionRow) =>
+    html`<tr><th scope="row">${link(r.understandingUrl, `${r.sc} ${r.name}`)}</th><td>${r.level}</td><td>${r.en301549}</td><td>${r.aodaRequired ? "Yes" : "No"}</td><td><span class="status status-${r.status}">${STATUS_LABEL[r.status]}</span></td>${countCell(model, r, "fail", r.failCount)}${countCell(model, r, "needs-review", r.needsReviewCount)}${countCell(model, r, "advisory", r.advisoryCount)}</tr>`;
+  const table = (caption: string, rows: readonly CriterionRow[]) =>
+    html`<table><caption>${caption}</caption>
+<thead><tr><th scope="col">Success criterion</th><th scope="col">Level</th><th scope="col">EN 301 549 clause</th><th scope="col">AODA required</th><th scope="col">Status</th><th scope="col">Fail</th><th scope="col">Needs manual review</th><th scope="col">Advisory</th></tr></thead>
+<tbody>${rows.map(row)}</tbody></table>`;
+  // Criteria the tool did not test and that have no linked issues go in a collapsed list, so results stay near the top.
+  const untested = (r: CriterionRow) => (r.status === "not-checked" || r.status === "always-satisfied") && r.issueIndexes.length === 0;
+  const checked = model.criteria.filter((r) => !untested(r));
+  const manual = model.criteria.filter(untested);
   return html`<section aria-labelledby="criteria-h"><h2 id="criteria-h">WCAG 2.1 success criteria</h2>
 <p class="note">${AUTOMATED_LIMITS_NOTE}</p>
-<table><caption>WCAG 2.1 level A and AA success criteria with automated results</caption>
-<thead><tr><th scope="col">Success criterion</th><th scope="col">Level</th><th scope="col">EN 301 549 clause</th><th scope="col">AODA required</th><th scope="col">Status</th><th scope="col">Fail</th><th scope="col">Needs manual review</th><th scope="col">Advisory</th></tr></thead>
-<tbody>${rows}</tbody></table></section>`;
+${checked.length === 0 ? html`<p>No criteria were checked by this run.</p>` : table("WCAG 2.1 level A and AA success criteria checked by this run", checked)}
+${
+  manual.length > 0 &&
+  html`<details class="criteria-manual"><summary>Not checked by the tool: ${manual.length} ${manual.length === 1 ? "criterion" : "criteria"} to verify manually</summary>
+${table("WCAG 2.1 level A and AA success criteria not checked by this run", manual)}</details>`
+}</section>`;
 }
 
 function renderTranscriptStep(s: TranscriptStep): Safe {
