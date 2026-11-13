@@ -235,7 +235,7 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
       {
         index: 0,
         checkId: "widgets",
-        action: "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found",
+        action: "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles, radio groups or selects found",
         spoken: "",
         result: "info",
       },
@@ -256,7 +256,7 @@ describe("runWidgetsCheck", { timeout: 60_000 }, () => {
     const { result, driver } = await run("shadow.html");
     expect(result.transcript.map((s) => [s.action, s.result])).toEqual([
       ["1 shadow DOM component(s) contain controls that were not probed", "info"],
-      ["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found", "info"],
+      ["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles, radio groups or selects found", "info"],
     ]);
     expect(driver.presses).toEqual([]);
 

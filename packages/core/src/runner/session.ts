@@ -60,6 +60,8 @@ export interface FocusState {
   indicator?: "visible" | "none" | "unknown";
   /** Current document rect of the element named by focusState(prevId), if it is still rendered with a size. */
   prevRect?: { x: number; y: number; width: number; height: number };
+  /** Focus reached this element during the last action but the page removed it at once; the body has focus now. */
+  lost?: boolean;
 }
 
 export interface Session {
@@ -130,6 +132,26 @@ const PSEUDO_PROPS = [...VISUAL_PROPS, "content", "display"];
 // Compared on the focused element only, for skip links that move or unclip on focus.
 const LAYOUT_PROPS = ["position", "top", "right", "bottom", "left", "clip", "clip-path", "visibility"];
 const BASELINE_LIMIT = 3000;
+// Remembers the last element that received focus, so focusState can tell focus removed on arrival from Tab leaving the page.
+// Capture-phase "focus" runs before the element's own handlers; focusin is skipped when onfocus already blurred it.
+// Also records elements given click listeners by script, so clickable elements Tab cannot reach can be found.
+const FOCUS_TRACKER_SOURCE = `(function () {
+  var clickTargets = new WeakSet();
+  window.__bellA11yClickTargets = clickTargets;
+  var add = EventTarget.prototype.addEventListener;
+  var wrapped = function addEventListener(type) {
+    try { if (type === "click" && this instanceof Element) clickTargets.add(this); } catch (e) {}
+    return add.apply(this, arguments);
+  };
+  // Look native to scripts that inspect it (e.g. bot detection).
+  Object.defineProperty(wrapped, "toString", { value: function () { return add.toString(); } });
+  EventTarget.prototype.addEventListener = wrapped;
+})();
+window.addEventListener("focus", function (e) {
+  if (!e.isTrusted) return;
+  var t = e.composedPath()[0];
+  if (t instanceof Element) window.__bellA11yFocusin = t;
+}, true);`;
 const DESCENDANT_LIMIT = 5;
 // Offset within the composed parent's scrolled content; the root scroller's box already moves with the page.
 const PARENT_OFFSET_SOURCE = `function parentOffset(n, parent) {
@@ -233,8 +255,17 @@ const FOCUS_STATE_FN = `function (scopeSel, sentinelTag, prevId) {
   var LAYOUT_PROPS = ${JSON.stringify(LAYOUT_PROPS)};
   var uniqueSelector = (${uniqueSelectorSource});
   var snippet = (${snippetSource});
+  var arrived = window.__bellA11yFocusin || null;
+  window.__bellA11yFocusin = null;
   var el = document.activeElement;
   while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  var lost = false;
+  // Focus reached an element since the last call but the page took it away again (e.g. onfocus="blur()").
+  if ((!el || el === document.body || el === document.documentElement) && arrived instanceof Element && arrived.isConnected &&
+      arrived !== document.body && arrived !== document.documentElement && arrived.localName !== sentinelTag) {
+    el = arrived;
+    lost = true;
+  }
   if (!el || el === document.body || el === document.documentElement || el.localName === sentinelTag) {
     return { inScope: false, atStart: true, hidden: false, inModal: false, compound: false, hasTabindexAttr: false, pinned: false };
   }
@@ -354,7 +385,8 @@ const FOCUS_STATE_FN = `function (scopeSel, sentinelTag, prevId) {
     rect: rect,
     pinned: pinned
   };
-  if (!state.hidden && !state.compound) state.indicator = focusIndicator(rect, pinned);
+  if (lost) state.lost = true;
+  else if (!state.hidden && !state.compound) state.indicator = focusIndicator(rect, pinned);
   var prevRef = prevId === null ? undefined : elements.get(prevId);
   var prev = prevRef && prevRef.deref();
   if (prev && prev.isConnected) {
@@ -604,6 +636,7 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
   try {
     // Service worker requests bypass Playwright routing (the --submit-forms guard relies on it).
     const context = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: "block", ...(storageState && { storageState }) });
+    await context.addInitScript(FOCUS_TRACKER_SOURCE);
     const page = await context.newPage();
     await navigate(page, url, timeoutMs);
     if (scope !== undefined) await assertSingleScope(page, scope);

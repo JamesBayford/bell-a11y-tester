@@ -23,6 +23,7 @@ const LEFT_PAGE = "(left the page)";
 const LEFT_SCOPE = "(left the section)";
 const REVERSE_START = "Reverse walk with Shift+Tab";
 const HIDDEN_EXPECTED = "not focusable (hidden from screen readers)";
+const LOST_EXPECTED = "focus stays on the element";
 const LOOP_END = "Tab cycles through a loop; the rest of the page was not reached";
 const MODAL_RELEASED = "Focus contained in modal dialog; Escape released it";
 const ESCAPE_PRESSES = 2;
@@ -132,6 +133,7 @@ const isAbove = (cur: Rect, prev: Rect) =>
   cur.y + cur.height <= prev.y + 1 && cur.x < prev.x + prev.width && prev.x < cur.x + cur.width;
 
 function rulesFor(state: FocusState, e: ElementExpectation | undefined): string[] {
+  if (state.lost === true) return ["focus-lost"];
   if (state.hidden || e?.hidden) return ["focus-hidden-element"];
   const rules: string[] = [];
   // Without a tabindex attribute Chromium made it focusable itself (e.g. a scroll container).
@@ -156,6 +158,13 @@ function describeFinding(f: Finding): { message: string; expected: string; actua
     };
   }
   switch (f.ruleId) {
+    case "focus-lost":
+      return {
+        message: `${at} receives focus, but the page removes it at once, so nothing shows focus and Enter cannot activate it.`,
+        expected: LOST_EXPECTED,
+        actual: "focus moves to the page body as soon as it arrives",
+        line: `Focus disappears when it reaches ${f.element.selector}`,
+      };
     case "focus-hidden-element":
       return {
         message: `${at} lands on content hidden from screen readers (aria-hidden or inert).`,
@@ -350,17 +359,19 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     const hidden = state.hidden || e?.hidden === true;
     const spokenOk = e !== undefined && !hidden && announces(phrases, e);
     const index = push(
-      hidden
-        ? { action: "Tab", spoken, element, expected: HIDDEN_EXPECTED, result: "info" }
-        : e === undefined
-          ? { action: "Tab", spoken, result: "info" }
-          : !speechOn
-            ? { action: "Tab", spoken, element, result: "info" }
-            : { action: "Tab", spoken, element, expected: expectedText(e), result: spokenOk ? "pass" : "fail" },
+      state.lost === true
+        ? { action: "Tab", spoken, element, expected: LOST_EXPECTED, result: "info" }
+        : hidden
+          ? { action: "Tab", spoken, element, expected: HIDDEN_EXPECTED, result: "info" }
+          : e === undefined
+            ? { action: "Tab", spoken, result: "info" }
+            : !speechOn
+              ? { action: "Tab", spoken, element, result: "info" }
+              : { action: "Tab", spoken, element, expected: expectedText(e), result: spokenOk ? "pass" : "fail" },
     );
     for (const ruleId of rulesFor(state, e)) note(ruleId, id, { element, expectation: e, stop }, [index]);
     // A missing name or role is already a failed step; the state is only judged once both are spoken.
-    let gap = e !== undefined && spokenOk ? stateGap(phrases, e) : undefined;
+    let gap = e !== undefined && spokenOk && state.lost !== true ? stateGap(phrases, e) : undefined;
     if (gap !== undefined) {
       // States can change on focus (menus, tabs selected on focus, hydration), so also judge the current states.
       bySelector = await expectations();

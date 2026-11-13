@@ -241,7 +241,7 @@ describe("runWidgetsCheck: toggles, radio groups and listbox buttons", { timeout
         '<label><input id="out-b" type="radio" name="split"> Outside</label>',
     );
     const { result, driver } = await run("radio-scope.html", { scope: "#in" });
-    expect(actions(result)).toEqual(["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found"]);
+    expect(actions(result)).toEqual(["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles, radio groups or selects found"]);
     expect(driver.presses).toEqual([]);
   });
 

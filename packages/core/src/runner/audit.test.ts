@@ -458,7 +458,14 @@ describe("runAudit: keyboard only", { timeout: 60_000 }, () => {
     await writeFile(
       file,
       '<!doctype html><html lang="en"><head><title>Keys</title><style>#plain:focus { outline: none; }</style></head><body><main>' +
-        '<button id="empty" type="button"></button> <button id="plain" type="button">Plain</button> <a href="#x">Next</a></main></body></html>',
+        '<button id="empty" type="button"></button> <button id="plain" type="button">Plain</button> <a href="#x">Next</a>' +
+        ' <a id="gone" href="#y" onfocus="blur()">Gone</a> <a id="last" href="#z">Last</a>' +
+        '<div id="card">Open card</div><span id="react">React tile</span><div id="prop">Prop tile</div>' +
+        '<div id="wrap"><a href="#w">Inside</a> wrapper</div></main>' +
+        '<script>document.getElementById("card").addEventListener("click", function () {});' +
+        'document.getElementById("react")["__reactProps$x1"] = { onClick: function () {} };' +
+        'document.getElementById("prop").onclick = function () {};' +
+        'document.getElementById("wrap").addEventListener("click", function () {});</script></body></html>',
     );
     keysUrl = pathToFileURL(file).href;
   });
@@ -480,10 +487,21 @@ describe("runAudit: keyboard only", { timeout: 60_000 }, () => {
     expect(notes[0]).toMatch(/^Keyboard-only run: NVDA was not started/);
     const issues = run.results.flatMap((r) => r.issues);
     // #empty has no name (focus-no-name), which only matters to screen reader users.
-    expect(issues.map((i) => [i.ruleId, i.element?.selector])).toEqual([["focus-not-visible", "#plain"]]);
+    expect(issues.map((i) => [i.ruleId, i.element?.selector])).toEqual([
+      ["focus-not-visible", "#plain"],
+      ["focus-lost", "#gone"],
+      ["interactive-not-focusable", "#card"],
+      ["interactive-not-focusable", "#react"],
+      ["interactive-not-focusable", "#prop"],
+    ]);
+    expect(issues[2]?.actual).toBe("click event listener; not in the Tab order");
+    expect(issues[3]?.actual).toBe("React onClick handler; not in the Tab order");
+    expect(issues[4]?.actual).toBe("onclick property; not in the Tab order");
     expect(issues[0]?.stepsToReproduce[0]).toBe("Open the page in Chrome");
     expect(issues.flatMap((i) => i.stepsToReproduce).some((s) => s.includes("NVDA"))).toBe(false);
     const tabOrder = run.results.find((r) => r.checkId === "tabOrder");
-    expect(tabOrder?.transcript.filter((s) => s.result === "fail").map((s) => s.element?.selector)).toEqual(["#plain"]);
+    expect(tabOrder?.transcript.filter((s) => s.result === "fail").map((s) => s.element?.selector)).toEqual(["#plain", "#gone"]);
+    // Focus removed on arrival is not the end of the page: the walk goes on to the next link.
+    expect(tabOrder?.transcript.some((s) => s.action === "Tab" && s.element?.selector === "#last")).toBe(true);
   });
 });

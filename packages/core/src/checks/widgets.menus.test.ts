@@ -367,7 +367,8 @@ describe("runWidgetsCheck: menus and comboboxes", { timeout: 90_000 }, () => {
         '<label>Colour <input id="colour" role="combobox" list="colours"></label><datalist id="colours"><option value="Red"></option></datalist>',
     );
     const { result, driver } = await run("native.html");
-    expect(actions(result)).toEqual(["No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found"]);
+    // The native select gets only the select probe (Down Arrow sent to the page), not the combobox probe.
+    expect(actions(result)).toEqual(['Down Arrow on select "Province"']);
     expect(driver.presses).toEqual([]);
   });
 

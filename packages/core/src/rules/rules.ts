@@ -178,6 +178,15 @@ export const RULES: readonly RuleDef[] = [
     fix: "Do not remove the focus outline; provide a clearly visible :focus-visible style.",
   },
   {
+    id: "focus-lost",
+    checkId: "tabOrder",
+    title: "Focus is removed as soon as it arrives",
+    outcome: "fail",
+    severity: "critical",
+    wcag: ["2.1.1", "2.4.7"],
+    fix: 'Remove scripts that blur the element on focus (e.g. onfocus="blur()"); focus must stay on the element so it is visible and Enter activates it.',
+  },
+  {
     id: "focus-order-visual-mismatch",
     checkId: "tabOrder",
     title: "Confirm focus order matches visual order",
@@ -517,6 +526,16 @@ export const RULES: readonly RuleDef[] = [
     severity: "moderate",
     wcag: [],
     fix: "Move focus and selection with Up/Down/Left/Right arrows, as native radio groups do.",
+  },
+  // widgets, all runs
+  {
+    id: "select-change-navigates",
+    checkId: "widgets",
+    title: "Changing a select option navigates away",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["3.2.2"],
+    fix: "Do not navigate on change; let users browse the options with the arrow keys and confirm with a Go button (or Enter).",
   },
   // widgets, keyboard-only runs
   {

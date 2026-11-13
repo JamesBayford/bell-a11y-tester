@@ -841,6 +841,29 @@ describe("Session", () => {
       expect(await s.focusStop(id ?? -1)).toBe(false);
     });
   });
+
+  it("focusState reports focus removed on arrival as lost, once, and ignores synthetic focus events", async () => {
+    await withSession(opts(), async (s) => {
+      const html =
+        '<!doctype html><html lang="en"><body><a id="a" href="#a">A</a><a id="gone" href="#g" onfocus="blur()">Gone</a>' +
+        '<button id="fake">Fake</button><a id="removed" href="#r" onfocus="this.remove()">Removed</a></body></html>';
+      await s.page.goto(`data:text/html,${encodeURIComponent(html)}`);
+      await s.page.focus("#a");
+      await s.focusState();
+      await s.page.keyboard.press("Tab");
+      const lost = await s.focusState();
+      expect(lost).toMatchObject({ selector: "#gone", lost: true, atStart: false });
+      expect(lost.indicator).toBeUndefined();
+      // Consumed: a second read without a new focus is the page start.
+      expect((await s.focusState()).atStart).toBe(true);
+      // A script-dispatched focus event is not real focus.
+      await s.page.evaluate(() => document.getElementById("fake")?.dispatchEvent(new FocusEvent("focus")));
+      expect((await s.focusState()).atStart).toBe(true);
+      // An element removed on focus is gone, not lost.
+      await s.page.evaluate(() => document.getElementById("removed")?.focus());
+      expect((await s.focusState()).atStart).toBe(true);
+    });
+  });
 });
 
 describe("withSession window activation", () => {

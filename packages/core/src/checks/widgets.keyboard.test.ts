@@ -18,6 +18,15 @@ beforeAll(async () => {
   server.pages.set("kb-menu.html", page(MENU));
   server.pages.set("kb-more.html", page(MORE));
   server.pages.set("kb-body.html", BODY_LEVEL);
+  server.pages.set(
+    "kb-selects.html",
+    page(
+      '<select id="jump" aria-label="Quick menu" onchange="location.href = this.value;"><option value="">Go to</option><option value="news.html">News</option></select>' +
+        '<label>Size <select id="size"><option>Small</option><option>Large</option></select></label>' +
+        '<form method="post" action="/save"><select id="sort" aria-label="Sort" onchange="this.form.submit()"><option>A</option><option>B</option></select></form>' +
+        '<select id="year" aria-label="Year"><option>2025</option><option selected>2026</option></select>',
+    ),
+  );
 });
 afterAll(async () => {
   await server.close();
@@ -207,6 +216,21 @@ describe("runWidgetsCheck: keyboard only", { timeout: 60_000 }, () => {
     expect(judged(result)).toContainEqual(['Tab 1 time in menu "Account"', "pass"]);
     // Focus moves into the menu on open, so no resting styles could be recorded for its items.
     expect(actions(result)).toContain('Focus visibility could not be determined for 1 stop in menu "Account" (needs manual review)');
+  });
+
+  it("flags a select that navigates or submits as soon as an arrow key changes it, not one that only changes value", async () => {
+    const result = await run("kb-selects.html");
+    expect(keyboardIssues(result)).toEqual([
+      ["select-change-navigates", "#jump"],
+      ["select-change-navigates", "#sort"],
+    ]);
+    expect(judged(result)).toEqual([
+      ['Down Arrow on select "Quick menu"', "fail"],
+      ['Down Arrow on select "Size"', "pass"],
+      ['Down Arrow on select "Sort"', "fail"],
+      // Already on its last option, so Up Arrow is used.
+      ['Up Arrow on select "Year"', "pass"],
+    ]);
   });
 
   it("does none of this with a screen reader driver", async () => {

@@ -114,6 +114,12 @@ const UNFOCUSABLE_CLICKABLE_FN = `function (scopeSel, limit, widgetRoles) {
     var role = roleOf(el);
     var evidence = [];
     if (el.hasAttribute("onclick")) evidence.push("onclick attribute");
+    else if (typeof el.onclick === "function") evidence.push("onclick property");
+    if (window.__bellA11yClickTargets && window.__bellA11yClickTargets.has(el)) evidence.push("click event listener");
+    // React keeps props on the element (__reactProps$<id>); Vue and Angular use addEventListener, recorded above.
+    if (Object.keys(el).some(function (k) { return k.indexOf("__reactProps$") === 0 && el[k] && typeof el[k].onClick === "function"; })) {
+      evidence.push("React onClick handler");
+    }
     if (widgetRoles.indexOf(role) !== -1) evidence.push('role "' + role + '"');
     // cursor inherits, so only the topmost pointer element counts.
     if (pointer(el)) {

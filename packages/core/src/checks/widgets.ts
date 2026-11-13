@@ -44,6 +44,7 @@ import {
 } from "./widgetsShared.js";
 import { findTogglesAndRadios, MAX_RADIO_GROUPS, MAX_TOGGLES, probeRadioGroups, probeToggles } from "./widgetsToggles.js";
 import { captureOpenBaseline, walkPopup } from "./widgetsKeyboard.js";
+import { findSelects, MAX_SELECTS, probeSelects } from "./widgetsSelects.js";
 
 const MAX_DISCLOSURES = 10;
 const MAX_TABLISTS = 5;
@@ -58,6 +59,7 @@ interface Limits {
   listboxButtons: number;
   toggles: number;
   radioGroups: number;
+  selects: number;
 }
 
 const LIMITS: Limits = {
@@ -69,6 +71,7 @@ const LIMITS: Limits = {
   listboxButtons: MAX_LISTBOX_BUTTONS,
   toggles: MAX_TOGGLES,
   radioGroups: MAX_RADIO_GROUPS,
+  selects: MAX_SELECTS,
 };
 // No speech to wait for, so keyboard-only runs can open more of each kind.
 const KEYBOARD_LIMITS: Limits = {
@@ -80,6 +83,7 @@ const KEYBOARD_LIMITS: Limits = {
   listboxButtons: 10,
   toggles: 10,
   radioGroups: 10,
+  selects: 10,
 };
 
 interface Disclosure extends Found {
@@ -526,6 +530,7 @@ async function check(
   const { radioGroups } = toggleCandidates;
   const disclosures = found.disclosures.filter((d) => !explicitSelectors.has(d.selector));
   const { tablists } = found;
+  const selects = (await findSelects(page, scope ?? null)).filter((s) => !explicitSelectors.has(s.selector));
   const probes =
     disclosures.length +
     tablists.length +
@@ -534,13 +539,14 @@ async function check(
     comboboxes.length +
     listboxButtons.length +
     toggles.length +
-    radioGroups.length;
+    radioGroups.length +
+    selects.length;
   const shadowHosts = (await page.evaluate(`(${SHADOW_CONTROLS_FN}).apply(null, ${JSON.stringify([scope ?? null])})`)) as number;
   if (shadowHosts > 0) {
     push({ action: `${shadowHosts} shadow DOM component(s) contain controls that were not probed`, spoken: "", result: "info" });
   }
   if (probes === 0 && dialogs.open.length === 0) {
-    push({ action: "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles or radio groups found", spoken: "", result: "info" });
+    push({ action: "No disclosures, tabs, dialogs, menus, comboboxes, listbox buttons, toggles, radio groups or selects found", spoken: "", result: "info" });
     return [];
   }
   const bySelector = new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
@@ -563,6 +569,7 @@ async function check(
     [listboxButtons.length, limit.listboxButtons, "listbox buttons"],
     [toggles.length, limit.toggles, "toggles"],
     [radioGroups.length, limit.radioGroups, "radio groups"],
+    [selects.length, limit.selects, "selects"],
   ];
   for (const [count, max, what] of capped) {
     if (count > max) push({ action: `Checked the first ${max} of ${count} ${what}`, spoken: "", result: "info" });
@@ -592,6 +599,7 @@ async function check(
         await probeListboxButtons(ctx, listboxButtons.slice(0, limit.listboxButtons));
         await probeToggles(ctx, toggles.slice(0, limit.toggles));
         await probeRadioGroups(ctx, radioGroups.slice(0, limit.radioGroups));
+        await probeSelects(ctx, selects.slice(0, limit.selects));
       } finally {
         await removeFocusSentinel(page);
         guard.allowNavigation = true;
@@ -608,7 +616,8 @@ async function check(
 
 /**
  * Presses Enter/Space on disclosures (max 10), arrow keys in tab lists (max 5), opens dialogs, menus, comboboxes and listbox buttons,
- * toggles checkboxes, switches and toggle buttons and moves radio selections (max 5 each), then reloads the page.
+ * toggles checkboxes, switches and toggle buttons and moves radio selections (max 5 each), changes native selects (max 5)
+ * to catch ones that navigate on change, then reloads the page.
  */
 export async function runWidgetsCheck(
   session: Session,
