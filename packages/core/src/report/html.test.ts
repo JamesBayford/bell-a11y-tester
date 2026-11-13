@@ -275,6 +275,16 @@ describe("renderReportHtml", () => {
     expect(collapsed).toContain(">Always satisfied (obsolete criterion, see WCAG 2.1 errata)</span>");
   });
 
+  it("orders checked criteria: fail first, other issues next, clean ones, then needs-review last", () => {
+    const html = renderReportHtml(sampleModel());
+    const open = html.slice(html.indexOf('id="criteria-h"'), html.indexOf('<details class="criteria-manual">'));
+    const statuses = [...open.matchAll(/class="status status-([a-z-]+)"/g)].map((m) => m[1]);
+    const rank = (s: string | undefined) => ["fail", "no-issues-found", "needs-review"].indexOf(s ?? "");
+    expect(statuses[0]).toBe("fail");
+    expect(statuses.at(-1)).toBe("needs-review");
+    expect(statuses.map(rank)).toEqual(statuses.map(rank).sort((a, b) => a - b));
+  });
+
   it("renders issue details, steps, transcript and the needs-review list", () => {
     const html = renderReportHtml(sampleModel());
     expect(html).toContain("<ol><li>Open the page</li><li>Press Tab</li></ol>");

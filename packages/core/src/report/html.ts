@@ -331,6 +331,10 @@ function renderCriteria(model: ReportModel): Safe {
   // Criteria the tool did not test and that have no linked issues go in a collapsed list, so results stay near the top.
   const untested = (r: CriterionRow) => (r.status === "not-checked" || r.status === "always-satisfied") && r.issueIndexes.length === 0;
   const checked = model.criteria.filter((r) => !untested(r));
+  // Failing criteria first, then other criteria with issues, then clean ones; needs-review last. Most issues first within each.
+  const rank = (r: CriterionRow) =>
+    r.status === "fail" ? 0 : r.status === "needs-review" ? 3 : r.issueIndexes.length > 0 ? 1 : 2;
+  checked.sort((a, b) => rank(a) - rank(b) || b.issueIndexes.length - a.issueIndexes.length);
   const manual = model.criteria.filter(untested);
   return html`<section aria-labelledby="criteria-h"><h2 id="criteria-h">WCAG 2.1 success criteria</h2>
 <p class="note">${AUTOMATED_LIMITS_NOTE}</p>
