@@ -459,6 +459,34 @@ describe("writeReport", () => {
     }
   }, 60_000);
 
+  it("keeps feedback on a report with no issues: notes on missed problems are saved and exported", async () => {
+    const outDir = path.join(tmp, "2026-11-13_123450_no-issues");
+    const model = buildReportModel(makeRun([result("tabOrder", [])], { keyboardOnly: true, screenReader: { name: "None", version: "keyboard only" } }));
+    const file = await writeReport(model, outDir);
+    const html = await readFile(file, "utf8");
+    expect(html).toContain('<h2 id="review-bar-h">Review this report</h2>');
+    expect(html).not.toContain('id="hide-dismissed"');
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ acceptDownloads: true });
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.goto(pathToFileURL(file).href);
+      await page.getByRole("button", { name: "Export feedback" }).click();
+      expect(await page.locator("#review-status").textContent()).toMatch(/Nothing to export yet/);
+      const missed = page.getByLabel("Problems the tool missed, or other comments on this report");
+      await missed.fill("The mega menu traps focus after the third link.");
+      await page.reload();
+      expect(await missed.inputValue()).toBe("The mega menu traps focus after the third link.");
+      const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export feedback" }).click()]);
+      const exported = JSON.parse(await readFile((await download.path()) ?? "", "utf8")) as Record<string, unknown>;
+      expect(exported).toMatchObject({ items: [], missed: "The mega menu traps focus after the third link.", screenReader: "none (keyboard only)" });
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
   it("requires an absolute outDir", async () => {
     await expect(writeReport(sampleModel(), "relative/out")).rejects.toThrow("outDir must be an absolute path");
   });

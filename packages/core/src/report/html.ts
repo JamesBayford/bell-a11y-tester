@@ -33,9 +33,15 @@ const REVIEW_SCRIPT = `(function () {
   function load(k) { try { return JSON.parse(localStorage.getItem(k) || "{}") || {}; } catch (e) { return {}; } }
   function store(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode: kept until the tab closes */ } }
   var key = "bell-a11y-review:" + data.runKey;
+  var missedKey = "bell-a11y-missed:" + data.runKey;
   var acceptedKey = "bell-a11y-accepted:" + data.pageKey;
   var state = load(key);
   var accepted = load(acceptedKey);
+  var missedBox = document.getElementById("missed-feedback");
+  if (missedBox) {
+    missedBox.value = load(missedKey).text || "";
+    missedBox.addEventListener("input", function () { store(missedKey, { text: missedBox.value }); });
+  }
   var status = document.getElementById("review-status");
   var hideBox = document.getElementById("hide-dismissed");
   var showBox = document.getElementById("show-accepted");
@@ -126,21 +132,23 @@ const REVIEW_SCRIPT = `(function () {
       Object.keys(i).forEach(function (k) { out[k] = i[k]; });
       return out;
     });
-    if (items.length === 0) {
-      status.textContent = "Nothing to export yet. Choose a verdict or write a comment on at least one issue.";
+    var missed = missedBox ? missedBox.value.trim() : "";
+    if (items.length === 0 && missed === "") {
+      status.textContent = "Nothing to export yet. Review at least one issue or describe what the tool missed.";
       return;
     }
     var out = {};
     Object.keys(data.meta).forEach(function (k) { out[k] = data.meta[k]; });
     out.exportedAt = new Date().toISOString();
     out.items = items;
+    if (missed !== "") out.missed = missed;
     var a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }));
     a.download = data.fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    status.textContent = "Saved " + items.length + " reviewed issue(s) to " + data.fileName + " in your Downloads folder.";
+    status.textContent = "Saved " + items.length + " reviewed issue(s)" + (missed === "" ? "" : " and your notes on missed problems") + " to " + data.fileName + " in your Downloads folder.";
   });
   update();
 })();`;
@@ -189,6 +197,7 @@ fieldset.review label{display:block;margin:.15rem 0}
 fieldset.review textarea{width:100%;box-sizing:border-box;min-height:3.5rem;font:inherit}
 .review-bar{border:2px solid #0b57d0;background:#eef3fd;padding:.25rem 1rem 1rem}
 .review-bar button{font:inherit;padding:.35rem 1rem}
+#missed-feedback{display:block;width:100%;box-sizing:border-box;min-height:4.5rem;font:inherit}
 .issue.dismissed{opacity:.6}
 .issue.dismissed:focus-within{opacity:1}
 button.accept{font:inherit;padding:.35rem 1rem;margin:.25rem 0 .75rem}
@@ -368,11 +377,18 @@ ${VERDICTS.map(([value, label]) => html`<label><input type="radio" name="review-
 }
 
 function renderReviewBar(model: ReportModel): Safe {
-  if (!REVIEW_CONTROLS || model.issues.length === 0) return html``;
+  if (!REVIEW_CONTROLS) return html``;
+  const any = model.issues.length > 0;
   return html`<section class="review-bar" aria-labelledby="review-bar-h"><h2 id="review-bar-h">Review this report</h2>
-<p>Under each issue, mark it as a real issue, a false positive or fine after manual review, and say why. Your answers are kept in this browser. Then export them and share the file so the tool can be improved.</p>
+${
+  any
+    ? html`<p>Under each issue, mark it as a real issue, a false positive or fine after manual review, and say why. Your answers are kept in this browser. Then export them and share the file so the tool can be improved.</p>`
+    : html`<p>The tool found no issues on this page. If you found problems it missed, describe them below. Your notes are kept in this browser. Then export them and share the file so the tool can be improved.</p>`
+}
+<p><label for="missed-feedback">Problems the tool missed, or other comments on this report</label>
+<textarea id="missed-feedback"></textarea></p>
 <p><button type="button" id="export-feedback">Export feedback</button> <span id="review-count"></span></p>
-<p><label><input type="checkbox" id="hide-dismissed"> Hide dismissed issues (false positives and fine after review)</label></p>
+${any && html`<p><label><input type="checkbox" id="hide-dismissed"> Hide dismissed issues (false positives and fine after review)</label></p>`}
 <p id="review-status" role="status"></p></section>`;
 }
 
@@ -533,7 +549,7 @@ ${renderCriteria(model)}
 ${renderIssues(model, opts.screenshots)}
 ${renderFixed(model)}
 </main>${
-    model.issues.length > 0 &&
+    (REVIEW_CONTROLS || model.issues.length > 0) &&
     html`
 <script type="application/json" id="review-data">${new Safe(reviewData(model, feedbackSlug(opts.feedbackName, model.meta.startedAt)))}</script>
 <script>${new Safe(REVIEW_SCRIPT)}</script>`
