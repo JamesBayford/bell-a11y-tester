@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import {
+  KeyboardDriver,
   TOOL_VERSION,
   redactText,
   resolveStorybookUrl,
@@ -67,7 +68,7 @@ export function createHost(deps: HostDeps): { handle: (message: unknown) => Prom
           ...opts,
           onProgress: (event) => deps.send({ type: "progress", id, checkId: event.checkId, phase: event.phase, status: event.status }),
         },
-        deps.createDriver(),
+        opts.keyboardOnly === true ? new KeyboardDriver() : deps.createDriver(),
       );
     } catch (error) {
       deps.log(`run ${id} failed: ${errorText(error)}`);

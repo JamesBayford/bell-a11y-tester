@@ -6,6 +6,7 @@ import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { ElementRef } from "../types.js";
 import { makeIssue } from "./issue.js";
 import { DIALOG_TRIGGER_SOURCE } from "./widgetsDialogs.js";
+import { captureOpenBaseline, walkPopup } from "./widgetsKeyboard.js";
 import {
   announced,
   axName,
@@ -137,7 +138,7 @@ const MENU_STATE_FN = `function (sel) {
   var shown = (${SHOWN_SOURCE});
   function isItem(e) { var r = role(e); return r === "menuitem" || r === "menuitemcheckbox" || r === "menuitemradio"; }
   var t = document.querySelector(sel);
-  if (t === null) return { open: false, onTrigger: false, item: null, tabbable: null };
+  if (t === null) return { open: false, onTrigger: false, item: null, tabbable: null, inMenu: false };
   var menu = null;
   (t.getAttribute("aria-controls") || "").trim().split(/\\s+/).forEach(function (id) {
     var m = id ? document.getElementById(id) : null;
@@ -167,7 +168,8 @@ const MENU_STATE_FN = `function (sel) {
     open: (menu !== null && shown(menu)) || expanded || item !== null,
     onTrigger: active === t,
     item: item === null ? null : (item.getAttribute("aria-label") || item.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200),
-    tabbable: menu === null ? null : Array.prototype.some.call(menu.querySelectorAll("[role]"), function (i) { return isItem(i) && i.tabIndex >= 0; })
+    tabbable: menu === null ? null : Array.prototype.some.call(menu.querySelectorAll("[role]"), function (i) { return isItem(i) && i.tabIndex >= 0; }),
+    inMenu: menu !== null && !!active && menu.contains(active)
   };
 }`;
 
@@ -328,6 +330,8 @@ interface MenuState {
   item: string | null;
   /** Whether any item in the menu has tabIndex >= 0; null when the menu element was not found. */
   tabbable: boolean | null;
+  /** DOM focus is inside the menu element. */
+  inMenu: boolean;
 }
 
 interface ComboState {
@@ -381,6 +385,42 @@ async function closeViaNvda(ctx: Ctx, isOpen: () => Promise<boolean>, element: E
   const open = await poll(isOpen, (o) => !o);
   push({ action: "Escape", spoken: speech(spoken), element, result: "info" });
   return !open;
+}
+
+// Keyboard-only runs: reopens the menu from its button with the key that opened it, then Tabs through it.
+async function walkMenu(ctx: Ctx, menu: Menu, element: ElementRef, name: string, openKey: string): Promise<void> {
+  const { page } = ctx.session;
+  const read = () => menuState(page, menu.selector);
+  let state = await read();
+  if (!state.open) {
+    const focused = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!(el instanceof HTMLElement)) return false;
+      el.focus();
+      return document.activeElement === el;
+    }, menu.selector);
+    if (!focused) return;
+    await page.keyboard.press(openKey);
+    state = await poll(read, (s) => s.open);
+  }
+  if (!state.open) {
+    ctx.push({ action: "Menu did not open again for the Tab walk", spoken: "", element, result: "info" });
+    return;
+  }
+  const arrowed = state.onTrigger;
+  if (arrowed) {
+    await captureOpenBaseline(ctx, { blur: false });
+    await page.keyboard.press("ArrowDown");
+    await poll(read, (s) => s.inMenu);
+  }
+  const label = `menu "${name}"`;
+  await walkPopup(ctx, {
+    element,
+    label,
+    steps: [OPEN_PAGE, `Tab to "${name}"`, arrowed ? `Press ${openKey}, then Down Arrow` : `Press ${openKey}`],
+    inside: async () => (await read()).inMenu,
+    enter: true,
+  });
 }
 
 async function probeMenu(ctx: Ctx, menu: Menu): Promise<void> {
@@ -509,6 +549,7 @@ async function probeMenu(ctx: Ctx, menu: Menu): Promise<void> {
           ? "Keyboard Escape: the menu closed and focus returned to the button"
           : "Keyboard Escape: the menu closed but focus did not return to the button",
     );
+    if (ctx.keyboard !== undefined) await walkMenu(ctx, menu, element, name, openedWith);
     return true;
   };
   await guardedProbe(ctx, element, `"${name}" tried to navigate (blocked)`, () => withActivationBlocker(ctx, element, menu.selector, probe));

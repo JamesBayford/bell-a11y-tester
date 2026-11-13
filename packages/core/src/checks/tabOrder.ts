@@ -1,4 +1,5 @@
 import { buildExpectations, type ElementExpectation } from "../ax/buildExpectations.js";
+import { isKeyboardOnly } from "../drivers/KeyboardDriver.js";
 import type { FocusState, Session } from "../runner/session.js";
 import { matchExpectation } from "../speech/matchExpectation.js";
 import { NVDA_STATES } from "../speech/nvdaVocab.en.js";
@@ -212,6 +213,7 @@ function describeFinding(f: Finding): { message: string; expected: string; actua
 
 async function check(session: Session, transcript: TranscriptStep[], maxStops: number, reverse: boolean): Promise<Issue[]> {
   const { page, driver, scope } = session;
+  const speechOn = !isKeyboardOnly(driver);
   const expectations = async () =>
     new Map((await buildExpectations(page, scope === undefined ? {} : { scope })).map((e) => [e.selector, e] as const));
   let bySelector = await expectations();
@@ -352,7 +354,9 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
         ? { action: "Tab", spoken, element, expected: HIDDEN_EXPECTED, result: "info" }
         : e === undefined
           ? { action: "Tab", spoken, result: "info" }
-          : { action: "Tab", spoken, element, expected: expectedText(e), result: spokenOk ? "pass" : "fail" },
+          : !speechOn
+            ? { action: "Tab", spoken, element, result: "info" }
+            : { action: "Tab", spoken, element, expected: expectedText(e), result: spokenOk ? "pass" : "fail" },
     );
     for (const ruleId of rulesFor(state, e)) note(ruleId, id, { element, expectation: e, stop }, [index]);
     // A missing name or role is already a failed step; the state is only judged once both are spoken.
@@ -475,7 +479,7 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
       stepsToReproduce: [
         "Open the page in Chrome with NVDA running",
         `Press Control+Home, then Tab from the start of ${where}`,
-        f.expectation === undefined
+        f.expectation === undefined || !speechOn
           ? `Stop ${f.stop}: focus is on ${f.element.selector}`
           : `Stop ${f.stop}: listen for '${expectedText(f.expectation)}'`,
         line,

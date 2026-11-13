@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { buildExpectations } from "../ax/buildExpectations.js";
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
+import { isKeyboardOnly } from "../drivers/KeyboardDriver.js";
 import { focusControlViaNvda, removeFocusSentinel } from "../runner/focusControl.js";
 import { withInteractionGuard } from "../runner/interactionGuard.js";
 import { restorePage } from "../runner/restorePage.js";
@@ -42,10 +43,44 @@ import {
   withLateSpeech,
 } from "./widgetsShared.js";
 import { findTogglesAndRadios, MAX_RADIO_GROUPS, MAX_TOGGLES, probeRadioGroups, probeToggles } from "./widgetsToggles.js";
+import { captureOpenBaseline, walkPopup } from "./widgetsKeyboard.js";
 
 const MAX_DISCLOSURES = 10;
 const MAX_TABLISTS = 5;
 const TAB_SELECTED_STATE = "selected=true";
+
+interface Limits {
+  disclosures: number;
+  tablists: number;
+  dialogs: number;
+  menus: number;
+  comboboxes: number;
+  listboxButtons: number;
+  toggles: number;
+  radioGroups: number;
+}
+
+const LIMITS: Limits = {
+  disclosures: MAX_DISCLOSURES,
+  tablists: MAX_TABLISTS,
+  dialogs: MAX_DIALOG_TRIGGERS,
+  menus: MAX_MENUS,
+  comboboxes: MAX_COMBOBOXES,
+  listboxButtons: MAX_LISTBOX_BUTTONS,
+  toggles: MAX_TOGGLES,
+  radioGroups: MAX_RADIO_GROUPS,
+};
+// No speech to wait for, so keyboard-only runs can open more of each kind.
+const KEYBOARD_LIMITS: Limits = {
+  disclosures: 25,
+  tablists: 10,
+  dialogs: 15,
+  menus: 15,
+  comboboxes: 10,
+  listboxButtons: 10,
+  toggles: 10,
+  radioGroups: 10,
+};
 
 interface Disclosure extends Found {
   /** aria: has aria-expanded; details: native <summary>; missing: enabled button with no aria-expanded whose aria-controls target starts hidden. */
@@ -217,6 +252,19 @@ async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
     info("Skipped: name suggests a side effect");
     return;
   }
+  // The controlled region, else the details element or the trigger's parent (nav menus often omit aria-controls); never the trigger itself.
+  const insideContent = () =>
+    page.evaluate(
+      ({ sel, regionSel }) => {
+        let active = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        const trigger = document.querySelector(sel);
+        const box = regionSel === null ? (trigger?.parentElement ?? null) : document.querySelector(regionSel);
+        if (active === null || active === trigger || box === null || box === document.body || box === document.documentElement) return false;
+        return box.contains(active);
+      },
+      { sel: d.selector, regionSel: d.kind === "details" ? null : d.controls },
+    );
 
   await guardedProbe(ctx, element, `"${name}" tried to navigate (blocked)`, async () => {
     const focus = await focusControlViaNvda(session, d.selector);
@@ -252,6 +300,7 @@ async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
       // NVDA reads the newly focused element, not the control's state.
       push({ action: `${key} on "${name}"`, spoken, element, result: "info" });
       info("Focus moved into the content");
+      await walkPopup(ctx, { element, label: `the content of "${name}"`, steps: [OPEN_PAGE, `Tab to "${name}"`, `Press ${key}`], inside: insideContent, enter: false });
       return true;
     }
     const now = expandedOf(after);
@@ -305,6 +354,12 @@ async function probeDisclosure(ctx: Ctx, d: Disclosure): Promise<void> {
       );
     }
     // Put the disclosure back; focus that moved elsewhere is left to the page reload.
+    const opened = now === "true" || after.open === true || (now === null && after.visible === true);
+    if (ctx.keyboard !== undefined && opened && after.focused) {
+      await captureOpenBaseline(ctx, { blur: false });
+      await walkPopup(ctx, { element, label: `the content of "${name}"`, steps: [OPEN_PAGE, `Tab to "${name}"`, `Press ${key}`], inside: insideContent, enter: true });
+      return true;
+    }
     if (after.focused) info(`${key} on "${name}" (restore)`, speech(await driver.press(key)));
     return !after.focused;
   });
@@ -497,45 +552,46 @@ async function check(
   const name = (f: Found) => safe(bySelector.get(f.selector)?.name.trim() || f.label) || "unnamed";
   checkOpenDialogs({ push, issues, ref }, dialogs.open);
   if (probes === 0) return issues;
-  if (disclosures.length > MAX_DISCLOSURES) {
-    push({ action: `Checked the first ${MAX_DISCLOSURES} of ${disclosures.length} disclosures`, spoken: "", result: "info" });
-  }
-  if (tablists.length > MAX_TABLISTS) {
-    push({ action: `Checked the first ${MAX_TABLISTS} of ${tablists.length} tab lists`, spoken: "", result: "info" });
-  }
-  if (triggers.length > MAX_DIALOG_TRIGGERS) {
-    push({ action: `Checked the first ${MAX_DIALOG_TRIGGERS} of ${triggers.length} dialog triggers`, spoken: "", result: "info" });
-  }
-  if (menus.length > MAX_MENUS) {
-    push({ action: `Checked the first ${MAX_MENUS} of ${menus.length} menus`, spoken: "", result: "info" });
-  }
-  if (comboboxes.length > MAX_COMBOBOXES) {
-    push({ action: `Checked the first ${MAX_COMBOBOXES} of ${comboboxes.length} comboboxes`, spoken: "", result: "info" });
-  }
-  if (listboxButtons.length > MAX_LISTBOX_BUTTONS) {
-    push({ action: `Checked the first ${MAX_LISTBOX_BUTTONS} of ${listboxButtons.length} listbox buttons`, spoken: "", result: "info" });
-  }
-  if (toggles.length > MAX_TOGGLES) {
-    push({ action: `Checked the first ${MAX_TOGGLES} of ${toggles.length} toggles`, spoken: "", result: "info" });
-  }
-  if (radioGroups.length > MAX_RADIO_GROUPS) {
-    push({ action: `Checked the first ${MAX_RADIO_GROUPS} of ${radioGroups.length} radio groups`, spoken: "", result: "info" });
+  const keyboardOnly = isKeyboardOnly(session.driver);
+  const limit = keyboardOnly ? KEYBOARD_LIMITS : LIMITS;
+  const capped: [number, number, string][] = [
+    [disclosures.length, limit.disclosures, "disclosures"],
+    [tablists.length, limit.tablists, "tab lists"],
+    [triggers.length, limit.dialogs, "dialog triggers"],
+    [menus.length, limit.menus, "menus"],
+    [comboboxes.length, limit.comboboxes, "comboboxes"],
+    [listboxButtons.length, limit.listboxButtons, "listbox buttons"],
+    [toggles.length, limit.toggles, "toggles"],
+    [radioGroups.length, limit.radioGroups, "radio groups"],
+  ];
+  for (const [count, max, what] of capped) {
+    if (count > max) push({ action: `Checked the first ${max} of ${count} ${what}`, spoken: "", result: "info" });
   }
 
   const original = page.url();
   try {
     // One guard for probes and the final reload, so delayed requests from the last probe stay blocked.
     await withInteractionGuard(page, async (guard) => {
-      const ctx: Ctx = { session, guard, original, push, issues, ref, name, lateBudget: { leftMs: lateSpeechBudgetMs, noted: false } };
+      const ctx: Ctx = {
+        session,
+        guard,
+        original,
+        push,
+        issues,
+        ref,
+        name,
+        lateBudget: { leftMs: lateSpeechBudgetMs, noted: false },
+        ...(keyboardOnly && { keyboard: { notVisible: new Set<string>() } }),
+      };
       try {
-        for (const d of disclosures.slice(0, MAX_DISCLOSURES)) await probeDisclosure(ctx, d);
-        for (const l of tablists.slice(0, MAX_TABLISTS)) await probeTablist(ctx, l);
-        await probeDialogs(ctx, triggers.slice(0, MAX_DIALOG_TRIGGERS));
-        await probeMenus(ctx, menus.slice(0, MAX_MENUS));
-        await probeComboboxes(ctx, comboboxes.slice(0, MAX_COMBOBOXES));
-        await probeListboxButtons(ctx, listboxButtons.slice(0, MAX_LISTBOX_BUTTONS));
-        await probeToggles(ctx, toggles.slice(0, MAX_TOGGLES));
-        await probeRadioGroups(ctx, radioGroups.slice(0, MAX_RADIO_GROUPS));
+        for (const d of disclosures.slice(0, limit.disclosures)) await probeDisclosure(ctx, d);
+        for (const l of tablists.slice(0, limit.tablists)) await probeTablist(ctx, l);
+        await probeDialogs(ctx, triggers.slice(0, limit.dialogs));
+        await probeMenus(ctx, menus.slice(0, limit.menus));
+        await probeComboboxes(ctx, comboboxes.slice(0, limit.comboboxes));
+        await probeListboxButtons(ctx, listboxButtons.slice(0, limit.listboxButtons));
+        await probeToggles(ctx, toggles.slice(0, limit.toggles));
+        await probeRadioGroups(ctx, radioGroups.slice(0, limit.radioGroups));
       } finally {
         await removeFocusSentinel(page);
         guard.allowNavigation = true;

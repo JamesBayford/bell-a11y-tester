@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
+  KeyboardDriver,
   NvdaDriver,
   TOOL_VERSION,
   emergencyStop,
@@ -65,6 +66,9 @@ Options:
   --page                  Treat a Storybook story as a full page.
   --dialog-trigger <css>  A control that opens a dialog but has no aria-haspopup/aria-controls
                           (repeatable, max 5).
+  --keyboard-only         Test keyboard use only, without NVDA: Tab order, focus traps and focus
+                          visibility, including inside menus, panels and dialogs the tool opens.
+                          Checks default to widgets and tabOrder; axe and links can be added.
   -h, --help              Show this help.
   --version               Show the version.
 
@@ -95,6 +99,7 @@ const OPTIONS = {
   component: { type: "boolean" },
   page: { type: "boolean" },
   "dialog-trigger": { type: "string", multiple: true },
+  "keyboard-only": { type: "boolean" },
   "no-open": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
@@ -150,6 +155,7 @@ function toAuditOptions(v: CliValues, cwd: string, now: Date): AuditOptions {
   if (v.component === true) opts.component = true;
   if (v.page === true) opts.component = false;
   if (v["dialog-trigger"] !== undefined) opts.dialogTriggers = v["dialog-trigger"];
+  if (v["keyboard-only"] === true) opts.keyboardOnly = true;
   return opts;
 }
 
@@ -197,7 +203,7 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
   } catch (error) {
     return usageError(error);
   }
-  if (d.platform !== "win32") {
+  if (d.platform !== "win32" && opts.keyboardOnly !== true) {
     d.stderr("Error: bell-a11y only runs on Windows because it drives NVDA.");
     return 2;
   }
@@ -210,7 +216,7 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
 
   let driver: ScreenReaderDriver;
   try {
-    driver = d.createDriver();
+    driver = opts.keyboardOnly === true ? new KeyboardDriver() : d.createDriver();
   } catch (error) {
     d.stderr(`Error: ${errorLine(error)}`);
     return 3;

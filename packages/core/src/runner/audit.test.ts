@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { KeyboardDriver } from "../drivers/KeyboardDriver.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { buildReportModel } from "../report/model.js";
 import { RUN_SCHEMA_VERSION, type CheckId } from "../types.js";
@@ -447,5 +448,42 @@ describe("runAudit", { timeout: 60_000 }, () => {
     await expect(audit({ historyDir, checks: ["headings"], screenshots: false })).rejects.toThrow("report write failed");
     const next = await audit({ historyDir, checks: ["headings"], screenshots: false });
     expect(next.diff?.compared).toBe(true);
+  });
+});
+
+describe("runAudit: keyboard only", { timeout: 60_000 }, () => {
+  let keysUrl: string;
+  beforeAll(async () => {
+    const file = path.join(tmp, "keys.html");
+    await writeFile(
+      file,
+      '<!doctype html><html lang="en"><head><title>Keys</title><style>#plain:focus { outline: none; }</style></head><body><main>' +
+        '<button id="empty" type="button"></button> <button id="plain" type="button">Plain</button> <a href="#x">Next</a></main></body></html>',
+    );
+    keysUrl = pathToFileURL(file).href;
+  });
+
+  it("rejects screen reader checks and a driver that does not match the mode", async () => {
+    await expect(audit({ keyboardOnly: true, checks: ["headings", "widgets"] }, new KeyboardDriver())).rejects.toThrow(
+      /headings needs NVDA and cannot run in a keyboard-only test/,
+    );
+    await expect(audit({ keyboardOnly: true, checks: ["widgets"] })).rejects.toThrow(/keyboard-only runs need a KeyboardDriver/);
+    await expect(audit({ checks: ["axe"] }, new KeyboardDriver())).rejects.toThrow(/a KeyboardDriver needs keyboardOnly/);
+  });
+
+  it("defaults to widgets and tabOrder, drops announcement rules and NVDA wording, and records the mode", async () => {
+    const { run, notes } = await runAudit(
+      { url: keysUrl, outDir: freshDir(), headless: true, keyboardOnly: true, screenshots: false },
+      new KeyboardDriver(),
+    );
+    expect(run.meta).toMatchObject({ keyboardOnly: true, checks: ["widgets", "tabOrder"], screenReader: { name: "None", version: "keyboard only" } });
+    expect(notes[0]).toMatch(/^Keyboard-only run: NVDA was not started/);
+    const issues = run.results.flatMap((r) => r.issues);
+    // #empty has no name (focus-no-name), which only matters to screen reader users.
+    expect(issues.map((i) => [i.ruleId, i.element?.selector])).toEqual([["focus-not-visible", "#plain"]]);
+    expect(issues[0]?.stepsToReproduce[0]).toBe("Open the page in Chrome");
+    expect(issues.flatMap((i) => i.stepsToReproduce).some((s) => s.includes("NVDA"))).toBe(false);
+    const tabOrder = run.results.find((r) => r.checkId === "tabOrder");
+    expect(tabOrder?.transcript.filter((s) => s.result === "fail").map((s) => s.element?.selector)).toEqual(["#plain"]);
   });
 });

@@ -9,6 +9,10 @@ const CHECKS = [
   ["links", "Broken links"],
 ];
 const LABELS = Object.fromEntries(CHECKS);
+// Keyboard-only runs from the popup are kept to keyboard checks; the CLI also allows axe and links.
+const KEYBOARD_CHECKS = new Set(["widgets", "tabOrder"]);
+const NVDA_RUN_HELP = "While the test runs, a separate browser window opens and NVDA starts. Don't use the keyboard or mouse until it finishes.";
+const KEYBOARD_RUN_HELP = "While the test runs, a separate browser window opens. Don't click in it until the test finishes.";
 
 const $ = (id) => document.getElementById(id);
 let pageUrl = "";
@@ -69,6 +73,14 @@ function renderChecks(selected) {
   }
 }
 
+// Screen reader checks (and form submission) stay ticked as saved but are disabled and not sent.
+function applyKeyboardOnly() {
+  const on = $("keyboard-only").checked;
+  for (const input of document.querySelectorAll('input[name="check"]')) input.disabled = on && !KEYBOARD_CHECKS.has(input.value);
+  $("submit-forms").disabled = on;
+  $("run-help").textContent = on ? KEYBOARD_RUN_HELP : NVDA_RUN_HELP;
+}
+
 function setStatus(text, isError = false) {
   const p = $("status-text");
   p.textContent = text;
@@ -95,9 +107,10 @@ function render(run) {
 
   const path = $("report-path");
   path.hidden = run.status !== "done";
-  if (run.status === "starting") setStatus("Starting the helper and NVDA…");
-  else if (run.status === "running") setStatus("Testing. Don't use the keyboard or mouse until it finishes.");
-  else if (run.status === "error") setStatus(`Test failed: ${run.error}`, true);
+  if (run.status === "starting") setStatus(run.keyboardOnly ? "Starting the helper…" : "Starting the helper and NVDA…");
+  else if (run.status === "running") {
+    setStatus(run.keyboardOnly ? "Testing with the keyboard. Don't click in the test window until it finishes." : "Testing. Don't use the keyboard or mouse until it finishes.");
+  } else if (run.status === "error") setStatus(`Test failed: ${run.error}`, true);
   else if (run.status === "done") {
     const s = run.summary ?? {};
     const parts = [`${s.fail ?? 0} fail`, `${s.advisory ?? 0} advisory`, `${s.needsReview ?? 0} to review`];
@@ -119,10 +132,12 @@ async function init() {
   if (!testable) $("page-url").textContent += " (this page can't be tested)";
   $("use-login").disabled = !/^https?:/i.test(pageUrl);
 
-  const saved = await chrome.storage.local.get(["tester", "checks", "mode", "submitForms"]);
+  const saved = await chrome.storage.local.get(["tester", "checks", "mode", "submitForms", "keyboardOnly"]);
   renderChecks(saved.checks);
   $("tester").value = saved.tester ?? "";
   $("submit-forms").checked = saved.submitForms === true;
+  $("keyboard-only").checked = saved.keyboardOnly === true;
+  applyKeyboardOnly();
   for (const radio of document.querySelectorAll('input[name="mode"]')) radio.checked = radio.value === (saved.mode ?? "auto");
 
   const { run } = await chrome.storage.session.get("run");
@@ -141,20 +156,22 @@ $("setup").addEventListener("submit", async (event) => {
       return;
     }
   }
-  const checks = [...document.querySelectorAll('input[name="check"]:checked')].map((i) => i.value);
+  const keyboardOnly = $("keyboard-only").checked;
+  const ticked = [...document.querySelectorAll('input[name="check"]:checked')].map((i) => i.value);
+  const checks = keyboardOnly ? ticked.filter((id) => KEYBOARD_CHECKS.has(id)) : ticked;
   if (checks.length === 0) {
     $("status").hidden = false;
-    setStatus("Choose at least one check.", true);
+    setStatus(keyboardOnly ? "Choose widgets or Tab order for a keyboard-only test." : "Choose at least one check.", true);
     return;
   }
   const mode = document.querySelector('input[name="mode"]:checked')?.value ?? "auto";
   const tester = $("tester").value.trim();
   const scope = $("scope").value.trim();
   const submitForms = $("submit-forms").checked;
-  await chrome.storage.local.set({ tester, checks, mode, submitForms });
+  await chrome.storage.local.set({ tester, checks: ticked, mode, submitForms, keyboardOnly });
 
-  const request = { url: pageUrl, mode, submitForms };
-  if (checks.length < CHECKS.length) request.checks = checks;
+  const request = keyboardOnly ? { url: pageUrl, mode, keyboardOnly, checks } : { url: pageUrl, mode, submitForms };
+  if (!keyboardOnly && checks.length < CHECKS.length) request.checks = checks;
   if (tester) request.tester = tester;
   if (scope) request.scope = scope;
   if (useLogin) {
@@ -169,6 +186,7 @@ $("setup").addEventListener("submit", async (event) => {
   if (!res?.ok) setStatus(res?.error ?? "Could not start the test.", true);
 });
 
+$("keyboard-only").addEventListener("change", applyKeyboardOnly);
 $("open-report").addEventListener("click", () => chrome.runtime.sendMessage({ cmd: "openReport" }));
 $("new-test").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ cmd: "reset" });

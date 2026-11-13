@@ -99,7 +99,9 @@ export interface RunMeta {
   /** Page-level rules were not reported. */
   component?: boolean;
   checks: readonly CheckId[];
-  screenReader: { name: "NVDA" | "VoiceOver"; version: string };
+  screenReader: { name: "NVDA" | "VoiceOver" | "None"; version: string };
+  /** No screen reader ran; rules about announcements were not reported. */
+  keyboardOnly?: boolean;
   browser: { name: string; version: string };
   /** ISO 8601 */
   startedAt: string;

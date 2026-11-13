@@ -8,6 +8,7 @@ import { matchExpectation } from "../speech/matchExpectation.js";
 import { parseNvdaPhrase } from "../speech/parseNvda.js";
 import type { ElementRef, Issue, TranscriptStep } from "../types.js";
 import { redactText } from "../util/redactText.js";
+import type { KeyboardCtx } from "./widgetsKeyboard.js";
 
 // Lets click handlers and transitions finish before the after snapshot.
 export const SETTLE_MS = 300;
@@ -38,6 +39,8 @@ export interface Ctx {
   name: (f: Found) => string;
   /** Late-speech listening time left for this widgets run; noted once the skip info step was pushed. */
   lateBudget: { leftMs: number; noted: boolean };
+  /** Set in keyboard-only runs: probes also Tab through what they open. */
+  keyboard?: KeyboardCtx;
 }
 
 export const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : "");

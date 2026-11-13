@@ -266,6 +266,27 @@ describe("renderReportHtml", () => {
     expect(html).toMatch(/<li data-accept="[0-9a-f]{16}"><a href="#issue-\d+">Issue \d+: Confirm focus order matches visual order<\/a> <code>#c<\/code><\/li>/);
   });
 
+  it("labels a keyboard-only run and its steps without screen reader wording", () => {
+    const run = makeRun(
+      [
+        result("tabOrder", [issue("focus-not-visible", "#a", { transcriptRefs: [0] })], {
+          transcript: [{ index: 0, checkId: "tabOrder", action: "Tab", spoken: "", element: el("#a"), result: "fail" }],
+        }),
+      ],
+      { keyboardOnly: true, screenReader: { name: "None", version: "keyboard only" } },
+    );
+    const model = buildReportModel(run);
+    const html = renderReportHtml(model);
+    expect(html).toContain("<h1>Keyboard accessibility report: https://www.bell.ca/plans</h1>");
+    expect(html).toContain("<dt>Test type</dt><dd>Keyboard only (no screen reader)</dd>");
+    expect(html).not.toContain("<dt>Screen reader</dt>");
+    expect(html).toContain("<dt>Keyboard steps</dt><dd><ol><li>Action: Tab. Result: Not as expected.</li></ol></dd>");
+    expect(html).not.toContain("Heard:");
+    // Without speech, tabOrder covers 2.1.2 and 2.4.7 but not 4.1.2.
+    expect(model.criteria.find((c) => c.sc === "2.1.2")?.status).toBe("no-issues-found");
+    expect(model.criteria.find((c) => c.sc === "4.1.2")?.status).toBe("not-checked");
+  });
+
   it("is deterministic", () => {
     const shots = new Map([[SHOT, PNG]]);
     expect(renderReportHtml(sampleModel(), { screenshots: shots })).toBe(renderReportHtml(sampleModel(), { screenshots: shots }));

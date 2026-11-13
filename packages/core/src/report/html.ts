@@ -255,7 +255,8 @@ function renderMeta(model: ReportModel): Safe {
   const m = model.meta;
   const rows: [string, string][] = [["URL", redactUrl(m.url)]];
   if (m.scope !== undefined) rows.push(["Scope", m.scope]);
-  rows.push(["Screen reader", `${m.screenReader.name} ${m.screenReader.version}`]);
+  if (m.keyboardOnly === true) rows.push(["Test type", "Keyboard only (no screen reader)"]);
+  else rows.push(["Screen reader", `${m.screenReader.name} ${m.screenReader.version}`]);
   rows.push(["Browser", `${m.browser.name} ${m.browser.version}`]);
   rows.push(["Started", m.startedAt], ["Finished", m.finishedAt]);
   if (m.durationMs !== undefined) rows.push(["Duration", `${Math.round(m.durationMs / 1000)} s`]);
@@ -333,6 +334,10 @@ function renderTranscriptStep(s: TranscriptStep): Safe {
   return html`<li>Action: ${s.action}. Heard: ${s.spoken === "" ? "(nothing)" : s.spoken}.${s.expected !== undefined && html` Expected: ${s.expected}.`} Result: ${STEP_RESULT_LABEL[s.result]}.</li>`;
 }
 
+function renderKeyboardStep(s: TranscriptStep): Safe {
+  return html`<li>Action: ${s.action}.${s.expected !== undefined && html` Expected: ${s.expected}.`} Result: ${STEP_RESULT_LABEL[s.result]}.</li>`;
+}
+
 const VERDICTS: [string, string][] = [
   ["real", "Real issue (the tool is right)"],
   ["false-positive", "False positive (the tool is wrong)"],
@@ -392,7 +397,7 @@ function reviewData(model: ReportModel, feedbackName: string): string {
       ...(m.scope !== undefined && { scope: m.scope }),
       startedAt: m.startedAt,
       checks: m.checks,
-      screenReader: `${m.screenReader.name} ${m.screenReader.version}`,
+      screenReader: m.keyboardOnly === true ? "none (keyboard only)" : `${m.screenReader.name} ${m.screenReader.version}`,
       notes: model.notes,
     },
     issues,
@@ -430,7 +435,10 @@ ${selector !== undefined && field("Selector", html`<code>${selector}</code>`)}
 ${issue.element !== undefined && field("Element", html`<pre><code>${issue.element.html}</code></pre>`)}
 ${shot !== undefined && field("Screenshot", html`<img src="data:image/png;base64,${Buffer.from(shot).toString("base64")}" alt="${alt}">`)}
 ${issue.stepsToReproduce.length > 0 && field("Steps to reproduce", html`<ol>${issue.stepsToReproduce.map((s) => html`<li>${s}</li>`)}</ol>`)}
-${steps.length > 0 && field("Screen reader transcript", html`<ol>${steps.map(renderTranscriptStep)}</ol>`)}
+${steps.length > 0 &&
+  (model.meta.keyboardOnly === true
+    ? field("Keyboard steps", html`<ol>${steps.map(renderKeyboardStep)}</ol>`)
+    : field("Screen reader transcript", html`<ol>${steps.map(renderTranscriptStep)}</ol>`))}
 ${r.alsoReportedBy.length > 0 && field("Also reported by", html`<ul>${r.alsoReportedBy.map((m) => html`<li>${m.ruleId} (${m.checkId} check)</li>`)}</ul>`)}
 ${issue.helpUrl !== undefined && field("More information", link(issue.helpUrl, issue.helpUrl))}
 </dl>${needsReview && acceptButton([acceptKey(r)], "Reviewed and fine: hide in later scans")}${REVIEW_CONTROLS && renderReviewControls(n)}</article>`;
@@ -492,13 +500,14 @@ ${model.cappedNotCompared > 0 && html`<p>${model.cappedNotCompared} ${model.capp
 /** Pure: the same model and screenshots always give the same HTML. */
 export function renderReportHtml(model: ReportModel, opts: RenderOptions = {}): string {
   const url = redactUrl(model.meta.url);
+  const kind = model.meta.keyboardOnly === true ? "Keyboard accessibility report" : "Accessibility report";
   const doc = html`<html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${new Safe(CSP)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Accessibility report: ${url}</title>
+<title>${kind}: ${url}</title>
 <style>${new Safe(STYLE)}</style></head>
 <body><a class="skip" href="#main">Skip to main content</a>
-<main id="main" tabindex="-1"><h1>Accessibility report: ${url}</h1>
+<main id="main" tabindex="-1"><h1>${kind}: ${url}</h1>
 ${renderMeta(model)}
 ${renderProblems(model)}
 ${renderSummary(model)}

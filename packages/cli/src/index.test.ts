@@ -217,6 +217,17 @@ describe("main: options mapping", () => {
     );
   });
 
+  it("maps --keyboard-only to keyboardOnly with a KeyboardDriver, never creating NVDA, on any platform", async () => {
+    const t = setup(undefined, { platform: "linux" });
+    expect(await main(["--url", "https://example.com/", "--keyboard-only"], t.deps)).toBe(0);
+    expect(t.optsPassed()?.keyboardOnly).toBe(true);
+    expect(t.runAudit.mock.calls[0]?.[1].name).toBe("None");
+    expect(t.createDriver).not.toHaveBeenCalled();
+    const help = setup();
+    await main(["--help"], help.deps);
+    expect(help.out.join("\n")).toContain("--keyboard-only         Test keyboard use only, without NVDA");
+  });
+
   it("maps --checks, --max-stops, --no-screenshots, --scope, --tester and --auth-profile", async () => {
     const t = setup();
     await main(

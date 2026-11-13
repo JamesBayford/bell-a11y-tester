@@ -10,7 +10,8 @@ export interface FocusRecovery {
 }
 
 export interface ScreenReaderDriver {
-  readonly name: "NVDA" | "VoiceOver";
+  /** "None": keyboard-only run (KeyboardDriver). */
+  readonly name: "NVDA" | "VoiceOver" | "None";
   readonly version: string;
   start(): Promise<void>;
   stop(): Promise<void>;

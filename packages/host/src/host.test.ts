@@ -81,6 +81,7 @@ describe("host: ping and invalid requests", () => {
     ["empty checks", { type: "run", id: "1", url: "https://example.com/", checks: [] }],
     ["bad mode", { type: "run", id: "1", url: "https://example.com/", mode: "full" }],
     ["submitForms not boolean", { type: "run", id: "1", url: "https://example.com/", submitForms: "yes" }],
+    ["keyboardOnly not boolean", { type: "run", id: "1", url: "https://example.com/", keyboardOnly: 1 }],
     ["control char in tester", { type: "run", id: "1", url: "https://example.com/", tester: "a\nb" }],
     ["scope too long", { type: "run", id: "1", url: "https://example.com/", scope: "x".repeat(1001) }],
   ])("rejects %s without running", async (_, message) => {
@@ -122,6 +123,16 @@ describe("host: run", () => {
     await t.host.handle({ type: "run", id: "r1", url: "https://example.com/", mode: "auto" });
     expect(t.opts()?.component).toBeUndefined();
     expect(t.opts()?.submitForms).toBeUndefined();
+    expect(t.opts()?.keyboardOnly).toBeUndefined();
+  });
+
+  it("runs a keyboard-only request with a KeyboardDriver instead of NVDA", async () => {
+    const createDriver = vi.fn(() => ({}) as ScreenReaderDriver);
+    const t = setup({ createDriver });
+    await t.host.handle({ type: "run", id: "r1", url: "https://example.com/", keyboardOnly: true, checks: ["widgets", "tabOrder"] });
+    expect(t.opts()).toMatchObject({ keyboardOnly: true, checks: ["widgets", "tabOrder"] });
+    expect(t.runAudit.mock.calls[0]?.[1].name).toBe("None");
+    expect(createDriver).not.toHaveBeenCalled();
   });
 
   it("sends accepted, progress, then done with a file URL and summary", async () => {

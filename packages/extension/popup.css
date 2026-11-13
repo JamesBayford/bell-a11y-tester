@@ -8,6 +8,7 @@ h2 { font-size: 15px; margin: 12px 0 4px; }
 fieldset { border: 1px solid #8a8a8a; border-radius: 4px; margin: 0 0 10px; padding: 6px 10px; }
 legend { font-weight: 600; padding: 0 4px; }
 fieldset label, .field > label { display: block; margin: 3px 0; }
+label:has(> input:disabled) { color: #6b6b6b; }
 .field { margin: 0 0 10px; }
 input[type="text"] { box-sizing: border-box; width: 100%; padding: 5px 6px; border: 1px solid #6b6b6b; border-radius: 3px; font: inherit; }
 .help { font-size: 12px; color: #444; margin: 2px 0 8px; }

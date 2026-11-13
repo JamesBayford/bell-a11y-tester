@@ -124,6 +124,7 @@ export const EQUIVALENT_RULES: readonly (readonly string[])[] = [
   ],
   ["image-no-alt", "axe/image-alt", "axe/role-img-alt", "axe/svg-img-alt"],
   ["focus-hidden-element", "axe/aria-hidden-focus"],
+  ["focus-not-visible", "popup-focus-not-visible"],
   ["heading-empty", "axe/empty-heading"],
   ["heading-level-skipped", "axe/heading-order"],
   ["heading-no-h1", "axe/page-has-heading-one"],
@@ -162,6 +163,19 @@ export const COMPONENT_EXCLUDED_RULES: ReadonlySet<string> = new Set([
   "axe/meta-viewport",
 ]);
 
+// Rules about what a screen reader announces (or is exposed to it); not reported in keyboard-only runs.
+export const KEYBOARD_EXCLUDED_RULES: ReadonlySet<string> = new Set([
+  "focus-no-name",
+  "focus-no-role",
+  "focus-state-not-announced",
+  "focus-hidden-element",
+  "widget-expanded-not-announced",
+  "dialog-no-name",
+  "tabs-selected-not-announced",
+  "combobox-option-not-announced",
+  "toggle-state-not-announced",
+]);
+
 // Criteria where "no axe violation" is a reasonable automated signal; everything else needs manual judgement.
 export const AXE_COVERAGE: readonly ScId[] = [
   "1.1.1", // image-alt, input-image-alt, svg-img-alt, role-img-alt, object-alt: presence of a text alternative
@@ -187,6 +201,8 @@ export const CHECK_COVERAGE: Partial<Record<CheckId, readonly ScId[]>> = {
   // Every links rule is advisory with no criteria.
   links: [],
 };
+// Without speech, tabOrder no longer checks name, role and state at each stop.
+const KEYBOARD_CHECK_COVERAGE: Partial<Record<CheckId, readonly ScId[]>> = { ...CHECK_COVERAGE, tabOrder: ["2.1.2", "2.4.7"] };
 
 const CAP_PATTERN = /not listed|\(limit \d+\)|^Stopped checking/;
 const CATALOGUE = new Map(RULES.map((r) => [r.id, r]));
@@ -352,10 +368,11 @@ export function buildReportModel(run: RunResult, diff?: RunDiff): ReportModel {
   const pageLevel = run.meta.scope === undefined && run.meta.component !== true;
   const axeCoverage = pageLevel ? AXE_COVERAGE : AXE_COVERAGE.filter((sc) => !PAGE_LEVEL_CRITERIA.includes(sc));
   const covered = new Set<string>();
+  const coverage = run.meta.keyboardOnly === true ? KEYBOARD_CHECK_COVERAGE : CHECK_COVERAGE;
   for (const r of run.results) {
     if (r.status !== "completed") continue;
     if (r.checkId === "axe") for (const sc of axeCoverage) covered.add(sc);
-    for (const sc of CHECK_COVERAGE[r.checkId] ?? []) covered.add(sc);
+    for (const sc of coverage[r.checkId] ?? []) covered.add(sc);
   }
 
   const criteria: CriterionRow[] = WCAG21_AA.map((c) => {

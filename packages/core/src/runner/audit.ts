@@ -10,12 +10,14 @@ import { runQuickNavCheck } from "../checks/quickNav.js";
 import { runTabOrderCheck, validateTabOrderOptions, type TabOrderOptions } from "../checks/tabOrder.js";
 import { runWidgetsCheck } from "../checks/widgets.js";
 import { MAX_DIALOG_TRIGGERS } from "../checks/widgetsDialogs.js";
+import { OPEN_PAGE } from "../checks/widgetsShared.js";
+import { isKeyboardOnly } from "../drivers/KeyboardDriver.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import { diffRuns, type RunDiff } from "../history/diff.js";
 import { queryHash } from "../history/historyKey.js";
 import { loadPreviousRun, saveRun } from "../history/store.js";
 import { writeReport } from "../report/html.js";
-import { buildReportModel, COMPONENT_EXCLUDED_RULES } from "../report/model.js";
+import { buildReportModel, COMPONENT_EXCLUDED_RULES, KEYBOARD_EXCLUDED_RULES } from "../report/model.js";
 import { captureScreenshots } from "../report/screenshots.js";
 import {
   CHECK_IDS,
@@ -59,6 +61,11 @@ export interface AuditOptions {
   component?: boolean;
   /** CSS selectors of controls that open a dialog without aria-haspopup/aria-controls; max 5. */
   dialogTriggers?: string[];
+  /**
+   * No screen reader: keys go straight to the page (driver must be a KeyboardDriver), announcement rules are dropped and the
+   * widgets check also Tabs through opened menus and dialogs. Checks default to widgets and tabOrder; axe and links are allowed.
+   */
+  keyboardOnly?: boolean;
   onProgress?: (event: { checkId: CheckId; phase: "start" | "done"; status?: CheckResult["status"] }) => void;
 }
 
@@ -76,6 +83,13 @@ export interface AuditResult {
 // forms and quickNav are browse-mode walks (forms' opt-in submit probe reloads the page after each form), so they run with the other NVDA walks before tabOrder.
 // widgets presses keys on disclosures and tabs, then reloads the page, so axe still sees the original page.
 const RUN_ORDER = ["headings", "landmarks", "forms", "quickNav", "widgets", "axe", "tabOrder", "links"] as const;
+// Checks that need no screen reader.
+const KEYBOARD_CHECKS: ReadonlySet<CheckId> = new Set(["widgets", "axe", "tabOrder", "links"]);
+const KEYBOARD_DEFAULT_CHECKS: readonly CheckId[] = ["widgets", "tabOrder"];
+const KEYBOARD_NOTE =
+  "Keyboard-only run: NVDA was not started, so screen reader announcements (names, roles, states) were not checked.";
+const KEYBOARD_OPEN_PAGE = "Open the page in Chrome";
+const NVDA_STEP = /\bNVDA\b/;
 const SHUTDOWN_NOTE = "The screen reader or browser did not shut down cleanly; check for a leftover NVDA process.";
 const MAX_ERROR = 300;
 const MAX_SELECTOR = 500;
@@ -140,6 +154,19 @@ function withoutPageLevelRules(result: CheckResult): CheckResult {
   return { ...result, issues, transcript: [...result.transcript, step] };
 }
 
+function forKeyboardOnly(result: CheckResult): CheckResult {
+  const issues = result.issues
+    .filter((i) => !KEYBOARD_EXCLUDED_RULES.has(i.ruleId))
+    .map((i) => ({
+      ...i,
+      stepsToReproduce: i.stepsToReproduce.map((s) => (s === OPEN_PAGE ? KEYBOARD_OPEN_PAGE : s)).filter((s) => !NVDA_STEP.test(s)),
+    }));
+  const refs = new Set(issues.flatMap((i) => i.transcriptRefs));
+  // Steps failed only on speech have no issue left to explain them.
+  const transcript = result.transcript.map((s) => (s.result === "fail" && !refs.has(s.index) ? { ...s, result: "info" as const } : s));
+  return { ...result, issues, transcript };
+}
+
 /** Checks options and creates outDir without starting a browser; runAudit calls it first. Returns the checks in run order. */
 export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[]> {
   let url: URL | undefined;
@@ -160,13 +187,21 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[
   if (opts.historyDir !== undefined && (typeof opts.historyDir !== "string" || !path.isAbsolute(opts.historyDir))) {
     throw new Error("runAudit: historyDir must be an absolute path.");
   }
-  const requested = opts.checks ?? RUN_ORDER;
+  if (opts.keyboardOnly !== undefined && typeof opts.keyboardOnly !== "boolean") {
+    throw new Error("runAudit: keyboardOnly must be true or false.");
+  }
+  const keyboardOnly = opts.keyboardOnly === true;
+  const requested = opts.checks ?? (keyboardOnly ? KEYBOARD_DEFAULT_CHECKS : RUN_ORDER);
   if (requested.length === 0) throw new Error("runAudit: checks must not be empty.");
   const seen = new Set<CheckId>();
   for (const id of requested) {
     if (!(CHECK_IDS as readonly unknown[]).includes(id)) throw new Error(`runAudit: unknown check "${String(id)}".`);
     if (seen.has(id)) throw new Error(`runAudit: check ${id} is listed more than once.`);
     seen.add(id);
+  }
+  const needNvda = [...seen].filter((id) => !KEYBOARD_CHECKS.has(id));
+  if (keyboardOnly && needNvda.length > 0) {
+    throw new Error(`runAudit: ${needNvda.join(", ")} need${needNvda.length === 1 ? "s" : ""} NVDA and cannot run in a keyboard-only test.`);
   }
   if (seen.has("tabOrder")) validateTabOrderOptions(opts.tabOrder);
   if (seen.has("axe")) validateAxeOptions(opts.axe);
@@ -200,8 +235,12 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[
 
 export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): Promise<AuditResult> {
   const checks = await validateAuditOptions(opts);
+  const keyboardOnly = opts.keyboardOnly === true;
+  if (keyboardOnly !== isKeyboardOnly(driver)) {
+    throw new Error(keyboardOnly ? "runAudit: keyboard-only runs need a KeyboardDriver." : "runAudit: a KeyboardDriver needs keyboardOnly.");
+  }
   const { outDir, historyDir } = opts;
-  const notes: string[] = [];
+  const notes: string[] = keyboardOnly ? [KEYBOARD_NOTE] : [];
   const storybook = resolveStorybookUrl(opts.url);
   const component = opts.component ?? storybook !== null;
   if (storybook !== null) {
@@ -238,6 +277,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
           result = { checkId, status: "errored", error: firstLine(error) || `${checkId} check failed.`, transcript: [], issues: [] };
         }
         result = redactResult(result);
+        if (keyboardOnly) result = forKeyboardOnly(result);
         if (component) result = withoutPageLevelRules(result);
         results.push(result);
         emit({ checkId, phase: "done", status: result.status });
@@ -290,6 +330,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
     }),
     ...(query !== undefined && { queryHash: query }),
     ...(component && { component: true }),
+    ...(keyboardOnly && { keyboardOnly: true }),
     checks,
     screenReader: meta.screenReader,
     browser: meta.browser,

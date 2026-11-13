@@ -88,7 +88,7 @@ async function start(request) {
   if (run.status === "starting" || run.status === "running") return { ok: false, error: "A test is already running." };
   const id = crypto.randomUUID();
   await chrome.storage.session.set({
-    run: { status: "starting", id, url: request.url, progress: [], startedAt: Date.now() },
+    run: { status: "starting", id, url: request.url, keyboardOnly: request.keyboardOnly === true, progress: [], startedAt: Date.now() },
   });
   try {
     if (port === null) connect();

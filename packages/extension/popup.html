@@ -11,6 +11,11 @@
     <p class="page"><span class="label">Page:</span> <span id="page-url">…</span></p>
 
     <form id="setup">
+      <div class="field">
+        <label><input type="checkbox" id="keyboard-only" aria-describedby="keyboard-only-help"> Keyboard only (no NVDA)</label>
+        <p id="keyboard-only-help" class="help">Faster. Checks Tab order, focus traps and visible focus, and opens menus, panels and dialogs to check inside them. Screen reader checks are turned off.</p>
+      </div>
+
       <fieldset>
         <legend>Checks to run</legend>
         <div id="checks"></div>
@@ -43,7 +48,7 @@
         <input id="tester" type="text" autocomplete="name">
       </div>
 
-      <p class="help">While the test runs, a separate browser window opens and NVDA starts. Don't use the keyboard or mouse until it finishes.</p>
+      <p class="help" id="run-help">While the test runs, a separate browser window opens and NVDA starts. Don't use the keyboard or mouse until it finishes.</p>
       <button type="submit" id="start">Test this page</button>
     </form>
 

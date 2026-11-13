@@ -518,6 +518,34 @@ export const RULES: readonly RuleDef[] = [
     wcag: [],
     fix: "Move focus and selection with Up/Down/Left/Right arrows, as native radio groups do.",
   },
+  // widgets, keyboard-only runs
+  {
+    id: "popup-keyboard-trap",
+    checkId: "widgets",
+    title: "Keyboard focus is trapped in an opened menu or panel",
+    outcome: "fail",
+    severity: "critical",
+    wcag: ["2.1.2"],
+    fix: "Let Tab and Shift+Tab move past the end of the menu or panel (or close it with Escape) instead of cycling focus inside it.",
+  },
+  {
+    id: "popup-focus-not-visible",
+    checkId: "widgets",
+    title: "Keyboard focus is not visible in an opened menu, panel or dialog",
+    outcome: "fail",
+    severity: "serious",
+    wcag: ["2.4.7"],
+    fix: "Give every control in the menu, panel or dialog a clearly visible :focus-visible style.",
+  },
+  {
+    id: "dialog-no-keyboard-exit",
+    checkId: "widgets",
+    title: "Confirm a keyboard user can close the dialog",
+    outcome: "needs-review",
+    severity: "critical",
+    wcag: ["2.1.2"],
+    fix: "Close the dialog on Escape and give it a visible, keyboard-reachable Close button.",
+  },
 ];
 
 const BY_ID: ReadonlyMap<string, RuleDef> = new Map(RULES.map((r) => [r.id, r]));

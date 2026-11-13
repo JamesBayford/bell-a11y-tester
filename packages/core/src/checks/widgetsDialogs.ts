@@ -4,6 +4,7 @@ import { snippetSource } from "../ax/snippet.js";
 import { focusControlViaNvda } from "../runner/focusControl.js";
 import type { ElementRef } from "../types.js";
 import { makeIssue } from "./issue.js";
+import { captureOpenBaseline, noteFocusVisibility, walkPopup } from "./widgetsKeyboard.js";
 import {
   axName,
   type Ctx,
@@ -357,7 +358,7 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
           message: `Enter on "${name}" opened ${label}, but focus did not move into it.`,
           expected: "focus moves into the dialog",
           actual: `focus is on ${focusedOn(state)}`,
-          more: ["NVDA does not move into the dialog"],
+          more: ["Focus stays outside the dialog"],
         },
         [enterIndex],
       );
@@ -368,6 +369,7 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
     if (!dialog.modal) info("Dialog is not modal; Tab containment not checked");
     else if (!inside) info("Focus is not in the dialog; Tab containment not checked");
     else {
+      if (ctx.keyboard !== undefined) await captureOpenBaseline(ctx, { blur: true });
       const presses = Math.min(dialog.tabbables + 2, MAX_TAB_PRESSES);
       // A native modal's inert background means body focus is the browser UI, not the page behind.
       const contained = (s: DialogState) => s.focus === "inside" || (dialog.nativeModal && s.focus === "none");
@@ -377,6 +379,7 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
           spoken = await driver.press(key);
           const s = await readState(page, trigger.selector);
           if (!s.open || !contained(s)) return { key, count: i, spoken, state: s };
+          if (s.focus === "inside") await noteFocusVisibility(ctx, `${key} in ${label}`, label, steps);
         }
         return { key, count: 0, spoken, state: null };
       };
@@ -435,6 +438,21 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
       viaPage = !state.open;
     }
     let closedBy: "Escape" | "the close control" | null = state.open ? null : "Escape";
+    // Keyboard-only runs: with focus held in the dialog, no Escape and no close control may leave the user stuck.
+    const noExit = (reason: string) => {
+      info("Dialog could not be closed");
+      if (ctx.keyboard === undefined || !judgeEscape) return;
+      report(
+        "dialog-no-keyboard-exit",
+        {
+          message: `Escape did not close ${label} opened by "${name}", and ${reason}.`,
+          expected: "Escape or a keyboard-reachable Close button closes the dialog",
+          actual: reason,
+          more: ["Press Escape: the dialog stays open", "Look for another keyboard way out of the dialog"],
+        },
+        [enterIndex],
+      );
+    };
     if (!judgeEscape) {
       info(escapeAction, speech(escape));
       info("Escape not judged: focus was outside the dialog");
@@ -463,7 +481,7 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
         (c) => !SIDE_EFFECT_NAME.test(c.label) && !SIDE_EFFECT_NAME.test(c.aria) && (CLOSE_NAME.test(c.label) || CLOSE_LABEL.test(c.aria)),
       );
       if (close === undefined) {
-        info("Dialog could not be closed");
+        noExit("no Close button was found");
         return true;
       }
       const closeRef: ElementRef = { selector: close.selector, html: close.html };
@@ -471,14 +489,14 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
       const reached = await focusControlViaNvda(session, close.selector);
       if (!reached.ok) {
         info(`"${closeName}" could not be reached with Tab`, "", closeRef);
-        info("Dialog could not be closed");
+        noExit(`the "${closeName}" button could not be reached with Tab`);
         return true;
       }
       const spoken = await driver.press("Enter");
       state = await untilClosed();
       info(`Enter on "${closeName}"`, speech(spoken), closeRef);
       if (state.open) {
-        info("Dialog could not be closed");
+        noExit(`Enter on "${closeName}" did not close it`);
         return true;
       }
       closedBy = "the close control";
@@ -503,6 +521,28 @@ async function probeTrigger(ctx: Ctx, trigger: Found): Promise<void> {
         },
         [enterIndex, index],
       );
+    }
+    // Keyboard-only runs: a non-modal dialog must not hold Tab focus; reopened because the checks above closed it.
+    if (ctx.keyboard !== undefined && !dialog.modal && returned) {
+      await page.evaluate(SNAPSHOT_EXPR);
+      await driver.press("Enter");
+      const again = await poll(() => page.evaluate(OPENED_EXPR) as Promise<Opened | null>, (d) => d !== null);
+      if (again === null) info("Dialog did not open again for the Tab walk");
+      else {
+        await captureOpenBaseline(ctx, { blur: (await readState(page, trigger.selector)).focus === "inside" });
+        await walkPopup(ctx, {
+          element,
+          label,
+          steps,
+          inside: async () => {
+            const s = await readState(page, trigger.selector);
+            return s.open && s.focus === "inside";
+          },
+          enter: true,
+          // Its Close button already got focus out, so a Tab cycle is not a trap (2.1.2).
+          exitKnown: closedBy === "the close control",
+        });
+      }
     }
     return true;
   });

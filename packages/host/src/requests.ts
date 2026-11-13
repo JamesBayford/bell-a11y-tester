@@ -15,6 +15,7 @@ export interface RunRequest {
   scope?: string;
   checks?: CheckId[];
   submitForms?: boolean;
+  keyboardOnly?: boolean;
   mode?: "auto" | "component" | "page";
   tester?: string;
   auth?: BrowserStorageState;
@@ -131,6 +132,10 @@ export function parseRequest(message: unknown): HostRequest {
     if (typeof o.submitForms !== "boolean") throw new RequestError('"submitForms" must be true or false.');
     req.submitForms = o.submitForms;
   }
+  if (o.keyboardOnly !== undefined) {
+    if (typeof o.keyboardOnly !== "boolean") throw new RequestError('"keyboardOnly" must be true or false.');
+    req.keyboardOnly = o.keyboardOnly;
+  }
   if (o.mode !== undefined) {
     if (typeof o.mode !== "string" || !MODES.has(o.mode)) throw new RequestError('"mode" must be "auto", "component" or "page".');
     req.mode = o.mode as RunRequest["mode"];
@@ -151,6 +156,7 @@ export function toAuditOptions(req: RunRequest, reportsDir: string, now: Date): 
   if (req.tester !== undefined) opts.tester = req.tester;
   if (req.checks !== undefined) opts.checks = req.checks;
   if (req.submitForms === true) opts.submitForms = true;
+  if (req.keyboardOnly === true) opts.keyboardOnly = true;
   if (req.mode === "component") opts.component = true;
   if (req.mode === "page") opts.component = false;
   if (req.auth !== undefined) {

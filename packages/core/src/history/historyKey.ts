@@ -38,15 +38,17 @@ export function queryHash(url: string): string | undefined {
 }
 
 export function historyKey(
-  meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component">,
+  meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component" | "keyboardOnly">,
 ): string {
   // Suffixes only when set, so keys of earlier runs are unchanged.
   const story = meta.storyId === undefined ? "" : `\nstory:${meta.storyId}`;
   const variant = meta.storyVariant === undefined ? "" : `\nvariant:${meta.storyVariant}`;
   const query = meta.queryHash === undefined ? "" : `\nquery:${meta.queryHash}`;
   const component = meta.component === true ? "\ncomponent" : "";
+  // Keyboard-only runs drop announcement rules, so comparing with an NVDA run would show those as fixed.
+  const keyboard = meta.keyboardOnly === true ? "\nkeyboard" : "";
   return createHash("sha256")
-    .update(`${normalizedUrl(meta.url)}\n${meta.scope ?? ""}${story}${variant}${query}${component}`)
+    .update(`${normalizedUrl(meta.url)}\n${meta.scope ?? ""}${story}${variant}${query}${component}${keyboard}`)
     .digest("hex")
     .slice(0, 24);
 }

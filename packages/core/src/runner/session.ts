@@ -5,6 +5,7 @@ import { chromium, type Browser, type BrowserContextOptions, type Page } from "p
 import { uniqueSelectorSource } from "../ax/selector.js";
 import { snippetSource } from "../ax/snippet.js";
 import { activateWindow, type ActivateResult } from "../drivers/foregroundWindow.js";
+import { isKeyboardOnly } from "../drivers/KeyboardDriver.js";
 import type { ScreenReaderDriver } from "../drivers/ScreenReaderDriver.js";
 import type { RunMeta } from "../types.js";
 import { uniqueMarker } from "../util/marker.js";
@@ -608,7 +609,8 @@ export async function withSession<T>(opts: SessionOptions, fn: (s: Session) => P
     if (scope !== undefined) await assertSingleScope(page, scope);
     // Window activation and NVDA start-up send Escape-like keys that would close dialogs open at load.
     await withEscapeShield(page, async () => {
-      await activateBrowserWindow(page, headless);
+      // Keyboard-only runs press keys through Playwright, which needs no foreground window.
+      if (!isKeyboardOnly(driver)) await activateBrowserWindow(page, headless);
       driverStartAttempted = true;
       await driver.start();
       await driver.focusWebContent(page);
