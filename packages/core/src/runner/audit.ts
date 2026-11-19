@@ -103,7 +103,8 @@ const RUNNERS: Record<CheckId, (s: Session, o: AuditOptions) => Promise<CheckRes
   forms: (s, o) => runFormsCheck(s, { submitForms: o.submitForms === true }),
   quickNav: (s) => runQuickNavCheck(s),
   widgets: (s, o) => runWidgetsCheck(s, { dialogTriggers: o.dialogTriggers ?? [] }),
-  tabOrder: (s, o) => runTabOrderCheck(s, o.tabOrder),
+  // Lite skips the Shift+Tab retrace, which roughly doubles the walk.
+  tabOrder: (s, o) => runTabOrderCheck(s, o.lite === true ? { reverse: false, ...o.tabOrder } : o.tabOrder),
   axe: (s, o) => runAxeCheck(s, o.axe),
   links: (s, o) => runLinksCheck(s, o.links),
 };

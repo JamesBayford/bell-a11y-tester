@@ -398,7 +398,7 @@ describe("main: output", () => {
       });
     });
     expect(await main(["--url", "https://example.com/", "--history", "hist"], t.deps)).toBe(0);
-    expect(t.err).toEqual(["Running headings…", "headings: completed"]);
+    expect(t.err).toEqual(["Browser and screen reader ready (0 s)", "Running headings…", "headings: completed (0 s)"]);
     expect(t.out).toEqual([
       `Report: ${path.join(CWD, "bell-a11y-report", "report.html")}`,
       `History: ${path.join(CWD, "hist", "run.json")}`,

@@ -38,7 +38,7 @@ export function queryHash(url: string): string | undefined {
 }
 
 export function historyKey(
-  meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component" | "keyboardOnly">,
+  meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component" | "keyboardOnly" | "lite">,
 ): string {
   // Suffixes only when set, so keys of earlier runs are unchanged.
   const story = meta.storyId === undefined ? "" : `\nstory:${meta.storyId}`;
@@ -47,8 +47,10 @@ export function historyKey(
   const component = meta.component === true ? "\ncomponent" : "";
   // Keyboard-only runs drop announcement rules, so comparing with an NVDA run would show those as fixed.
   const keyboard = meta.keyboardOnly === true ? "\nkeyboard" : "";
+  // Lite has no reverse walk, so comparing with a full run would show reverse-order issues as fixed.
+  const lite = meta.lite === true ? "\nlite" : "";
   return createHash("sha256")
-    .update(`${normalizedUrl(meta.url)}\n${meta.scope ?? ""}${story}${variant}${query}${component}${keyboard}`)
+    .update(`${normalizedUrl(meta.url)}\n${meta.scope ?? ""}${story}${variant}${query}${component}${keyboard}${lite}`)
     .digest("hex")
     .slice(0, 24);
 }

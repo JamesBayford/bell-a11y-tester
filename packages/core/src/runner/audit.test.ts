@@ -512,6 +512,8 @@ describe("runAudit: lite", { timeout: 60_000 }, () => {
     expect(run.meta.checks).toEqual(["headings", "axe", "tabOrder"]);
     expect(run.results.map((r) => r.checkId)).toEqual(["headings", "axe", "tabOrder"]);
     expect(run.meta.lite).toBe(true);
+    const tabOrder = run.results.find((r) => r.checkId === "tabOrder");
+    expect(tabOrder?.transcript.some((s) => s.action === "Reverse walk with Shift+Tab")).toBe(false);
   });
 
   it("cannot be combined with keyboard only or an explicit check list", async () => {

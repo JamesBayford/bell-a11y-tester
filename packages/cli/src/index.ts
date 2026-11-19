@@ -235,11 +235,20 @@ export async function main(argv: string[], deps: Partial<CliDeps> = {}): Promise
     );
   }
   try {
+    const secondsSince = (from: number) => Math.round((d.now().getTime() - from) / 1000);
+    const runStart = d.now().getTime();
+    let checkStart: number | undefined;
     result = await d.runAudit(
       {
         ...opts,
         onProgress: (event) => {
-          d.stderr(event.phase === "start" ? `Running ${event.checkId}…` : `${event.checkId}: ${event.status ?? "done"}`);
+          if (event.phase === "start") {
+            if (checkStart === undefined) d.stderr(`Browser and screen reader ready (${secondsSince(runStart)} s)`);
+            checkStart = d.now().getTime();
+            d.stderr(`Running ${event.checkId}…`);
+          } else {
+            d.stderr(`${event.checkId}: ${event.status ?? "done"} (${secondsSince(checkStart ?? runStart)} s)`);
+          }
         },
       },
       driver,

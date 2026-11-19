@@ -48,6 +48,7 @@ describe("historyKey", () => {
   it("keeps keyboard-only runs apart from screen reader runs", () => {
     expect(historyKey({ url: "https://www.bell.ca/plans", keyboardOnly: true })).not.toBe(base);
     expect(historyKey({ url: "https://www.bell.ca/plans", keyboardOnly: false })).toBe(base);
+    expect(historyKey({ url: "https://www.bell.ca/plans", lite: true })).not.toBe(base);
   });
 
   it("differs by story variant, and is unchanged when no variant is set", () => {

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.6.1";
 
 /** Version plus the commit it was built from (semver build metadata), e.g. "0.2.0+af1cc3f". */
 export function toolVersion(infoUrl: URL = new URL("./build-info.json", import.meta.url)): string {
