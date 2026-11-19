@@ -102,6 +102,8 @@ export interface RunMeta {
   screenReader: { name: "NVDA" | "VoiceOver" | "None"; version: string };
   /** No screen reader ran; rules about announcements were not reported. */
   keyboardOnly?: boolean;
+  /** Quick check with only headings, axe and tabOrder. */
+  lite?: boolean;
   browser: { name: string; version: string };
   /** ISO 8601 */
   startedAt: string;

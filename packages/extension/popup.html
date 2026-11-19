@@ -17,6 +17,14 @@
       </div>
 
       <fieldset>
+        <legend>Scan type</legend>
+        <label><input type="radio" name="scan" value="full" checked> Full scan (all checks)</label>
+        <label><input type="radio" name="scan" value="lite" aria-describedby="lite-help"> Lite: headings, focus order and axe (colour contrast and more)</label>
+        <p id="lite-help" class="help">A quick check with NVDA. Not available with Keyboard only.</p>
+        <label><input type="radio" name="scan" value="custom"> Choose checks</label>
+      </fieldset>
+
+      <fieldset id="checks-box" hidden>
         <legend>Checks to run</legend>
         <div id="checks"></div>
       </fieldset>

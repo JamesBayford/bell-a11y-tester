@@ -16,7 +16,9 @@
     "test:nvda": "vitest run --config vitest.nvda.config.ts",
     "setup": "playwright install chromium && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-nvda.ps1",
     "smoke:nvda": "tsc -b packages/core && node packages/core/scripts/smoke-nvda.ts",
-    "soak:nvda": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/soak-nvda.ps1"
+    "soak:nvda": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/soak-nvda.ps1",
+    "demo": "node scripts/demo-server.mjs bad",
+    "demo:fixed": "node scripts/demo-server.mjs fixed"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

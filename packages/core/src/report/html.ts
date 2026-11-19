@@ -268,6 +268,7 @@ function renderMeta(model: ReportModel): Safe {
   if (m.scope !== undefined) rows.push(["Scope", m.scope]);
   if (m.keyboardOnly === true) rows.push(["Test type", "Keyboard only (no screen reader)"]);
   else rows.push(["Screen reader", `${m.screenReader.name} ${m.screenReader.version}`]);
+  if (m.lite === true) rows.push(["Scan type", "Lite (headings, focus order, axe)"]);
   rows.push(["Browser", `${m.browser.name} ${m.browser.version}`]);
   rows.push(["Started", m.startedAt], ["Finished", m.finishedAt]);
   if (m.durationMs !== undefined) rows.push(["Duration", `${Math.round(m.durationMs / 1000)} s`]);

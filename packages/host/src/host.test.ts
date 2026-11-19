@@ -82,6 +82,7 @@ describe("host: ping and invalid requests", () => {
     ["bad mode", { type: "run", id: "1", url: "https://example.com/", mode: "full" }],
     ["submitForms not boolean", { type: "run", id: "1", url: "https://example.com/", submitForms: "yes" }],
     ["keyboardOnly not boolean", { type: "run", id: "1", url: "https://example.com/", keyboardOnly: 1 }],
+    ["lite not boolean", { type: "run", id: "1", url: "https://example.com/", lite: "yes" }],
     ["control char in tester", { type: "run", id: "1", url: "https://example.com/", tester: "a\nb" }],
     ["scope too long", { type: "run", id: "1", url: "https://example.com/", scope: "x".repeat(1001) }],
   ])("rejects %s without running", async (_, message) => {
@@ -124,6 +125,16 @@ describe("host: run", () => {
     expect(t.opts()?.component).toBeUndefined();
     expect(t.opts()?.submitForms).toBeUndefined();
     expect(t.opts()?.keyboardOnly).toBeUndefined();
+    expect(t.opts()?.lite).toBeUndefined();
+  });
+
+  it("passes a lite request on with NVDA", async () => {
+    const createDriver = vi.fn(() => ({ name: "NVDA" }) as ScreenReaderDriver);
+    const t = setup({ createDriver });
+    await t.host.handle({ type: "run", id: "r1", url: "https://example.com/", lite: true });
+    expect(t.opts()).toMatchObject({ lite: true });
+    expect(t.opts()?.checks).toBeUndefined();
+    expect(createDriver).toHaveBeenCalled();
   });
 
   it("runs a keyboard-only request with a KeyboardDriver instead of NVDA", async () => {

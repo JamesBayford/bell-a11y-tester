@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Demo Store</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", sans-serif; margin: 0; color: #1a1a1a; line-height: 1.5; }
+  header, main, footer, .promo { padding: 0.75rem 1.5rem; }
+  header { border-bottom: 1px solid #ccc; display: flex; gap: 1rem; align-items: center; }
+  .promo { background: #f3f3f3; }
+  .faint { color: #b0b0b0; }
+  button, select, input { font: inherit; padding: 0.3rem 0.6rem; }
+  .buy:focus { outline: none; }
+  .tile { display: inline-block; border: 1px solid #999; padding: 0.5rem 1rem; cursor: pointer; }
+  [role="dialog"] { border: 2px solid #1a1a1a; padding: 1rem; margin: 1rem 0; max-width: 20rem; }
+  form { display: grid; gap: 0.5rem; max-width: 20rem; }
+</style>
+</head>
+<body>
+<!-- Defect: content outside any landmark -->
+<div class="promo">Free shipping this week only</div>
+
+<header>
+  <nav aria-label="Main">
+    <a href="#plans">Plans</a>
+    <!-- Defect: navigates as soon as an arrow key changes the option (3.2.2) -->
+    <select aria-label="Quick links" onchange="location.href = this.value;">
+      <option value="">Quick links</option>
+      <option value="/support">Support</option>
+      <option value="/stores">Stores</option>
+    </select>
+  </nav>
+</header>
+
+<main>
+  <h1>Demo Store</h1>
+  <!-- Defect: heading level skipped (h1 to h3) -->
+  <h3 id="plans">Featured plans</h3>
+  <!-- Defect: low colour contrast -->
+  <p class="faint">All prices include taxes and fees.</p>
+  <!-- Defect: image without alt text -->
+  <img src="phone.svg" width="160" height="90">
+
+  <p>
+    <!-- Defect: focus indicator removed -->
+    <button type="button" class="buy">Buy now</button>
+    <!-- Defect: icon button with no accessible name -->
+    <button type="button"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M8 14s-6-4-6-8a3 3 0 0 1 6-1 3 3 0 0 1 6 1c0 4-6 8-6 8z"/></svg></button>
+    <!-- Defects: vague link text, and focus is removed as soon as it arrives -->
+    <a href="#plans" onfocus="this.blur();">Click here</a>
+  </p>
+
+  <!-- Defect: clickable but not reachable with the keyboard -->
+  <div class="tile" id="compare">Compare plans</div>
+
+  <!-- Defect: shows and hides content but has no aria-expanded -->
+  <p><button type="button" id="more" aria-controls="more-panel">Plan details</button></p>
+  <div id="more-panel" hidden><p>Unlimited data, talk and text across Canada.</p></div>
+
+  <!-- Defects: focus does not move into the dialog, and does not return when it closes -->
+  <p><button type="button" id="offer" aria-haspopup="dialog">View offer</button></p>
+  <div id="offer-dialog" role="dialog" aria-modal="true" aria-label="Special offer" hidden>
+    <p>Save 20% on your first month.</p>
+    <button type="button" id="offer-close">Close</button>
+  </div>
+
+  <h2>Sign up for deals</h2>
+  <form onsubmit="return false;">
+    <!-- Defect: placeholder used instead of a label -->
+    <input type="text" placeholder="Your name">
+    <!-- Defect: marked required with * but not required for screen readers -->
+    <label for="email">Email *</label>
+    <input id="email" type="email">
+    <button type="submit">Sign up</button>
+  </form>
+
+  <!-- Defect: in-page link to a target that does not exist -->
+  <p><a href="#returns">Returns policy</a></p>
+</main>
+
+<footer><p>Demo page with known accessibility defects.</p></footer>
+
+<script>
+  document.getElementById("compare").addEventListener("click", function () { alert("Comparing plans"); });
+  document.getElementById("more").addEventListener("click", function () {
+    var panel = document.getElementById("more-panel");
+    panel.hidden = !panel.hidden;
+  });
+  document.getElementById("offer").addEventListener("click", function () {
+    document.getElementById("offer-dialog").hidden = false;
+  });
+  document.getElementById("offer-close").addEventListener("click", function () {
+    document.getElementById("offer-dialog").hidden = true;
+  });
+</script>
+</body>
+</html>

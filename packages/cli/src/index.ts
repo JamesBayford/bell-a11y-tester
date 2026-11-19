@@ -69,6 +69,8 @@ Options:
   --keyboard-only         Test keyboard use only, without NVDA: Tab order, focus traps and focus
                           visibility, including inside menus, panels and dialogs the tool opens.
                           Checks default to widgets and tabOrder; axe and links can be added.
+  --lite                  Quick check with NVDA: headings, axe and tabOrder only.
+                          Not with --checks or --keyboard-only.
   -h, --help              Show this help.
   --version               Show the version.
 
@@ -100,6 +102,7 @@ const OPTIONS = {
   page: { type: "boolean" },
   "dialog-trigger": { type: "string", multiple: true },
   "keyboard-only": { type: "boolean" },
+  lite: { type: "boolean" },
   "no-open": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
@@ -156,6 +159,7 @@ function toAuditOptions(v: CliValues, cwd: string, now: Date): AuditOptions {
   if (v.page === true) opts.component = false;
   if (v["dialog-trigger"] !== undefined) opts.dialogTriggers = v["dialog-trigger"];
   if (v["keyboard-only"] === true) opts.keyboardOnly = true;
+  if (v.lite === true) opts.lite = true;
   return opts;
 }
 

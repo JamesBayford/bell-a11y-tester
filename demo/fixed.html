@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Demo Store</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", sans-serif; margin: 0; color: #1a1a1a; line-height: 1.5; }
+  header, main, footer { padding: 0.75rem 1.5rem; }
+  header { border-bottom: 1px solid #ccc; display: flex; gap: 1rem; align-items: center; }
+  .promo { background: #f3f3f3; padding: 0.5rem; }
+  .faint { color: #595959; }
+  button, select, input { font: inherit; padding: 0.3rem 0.6rem; }
+  dialog { border: 2px solid #1a1a1a; padding: 1rem; max-width: 20rem; }
+  form { display: grid; gap: 0.5rem; max-width: 20rem; }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="Main">
+    <a href="#plans">Plans</a>
+    <label for="quick">Quick links</label>
+    <select id="quick">
+      <option value="/support">Support</option>
+      <option value="/stores">Stores</option>
+    </select>
+    <button type="button" id="go">Go</button>
+  </nav>
+</header>
+
+<main>
+  <p class="promo">Free shipping this week only</p>
+  <h1>Demo Store</h1>
+  <h2 id="plans">Featured plans</h2>
+  <p class="faint">All prices include taxes and fees.</p>
+  <img src="phone.svg" width="160" height="90" alt="Smartphone on a charging stand">
+
+  <p>
+    <button type="button">Buy now</button>
+    <button type="button" aria-label="Add to favourites"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M8 14s-6-4-6-8a3 3 0 0 1 6-1 3 3 0 0 1 6 1c0 4-6 8-6 8z"/></svg></button>
+    <a href="#plans">See all featured plans</a>
+  </p>
+
+  <p><button type="button" id="compare">Compare plans</button></p>
+
+  <p><button type="button" id="more" aria-expanded="false" aria-controls="more-panel">Plan details</button></p>
+  <div id="more-panel" hidden><p>Unlimited data, talk and text across Canada.</p></div>
+
+  <p><button type="button" id="offer" aria-haspopup="dialog">View offer</button></p>
+  <dialog id="offer-dialog" aria-labelledby="offer-title">
+    <h2 id="offer-title">Special offer</h2>
+    <p>Save 20% on your first month.</p>
+    <button type="button" id="offer-close">Close</button>
+  </dialog>
+
+  <h2>Sign up for deals</h2>
+  <form onsubmit="return false;">
+    <label for="name">Your name</label>
+    <input id="name" type="text" autocomplete="name">
+    <label for="email">Email (required)</label>
+    <input id="email" type="email" required autocomplete="email">
+    <button type="submit">Sign up</button>
+  </form>
+
+  <section id="returns" aria-labelledby="returns-title">
+    <h2 id="returns-title">Returns</h2>
+    <p><a href="#returns">Returns policy</a></p>
+  </section>
+</main>
+
+<footer><p>Demo page with the defects fixed.</p></footer>
+
+<script>
+  document.getElementById("go").addEventListener("click", function () {
+    alert("Going to " + document.getElementById("quick").value);
+  });
+  document.getElementById("compare").addEventListener("click", function () { alert("Comparing plans"); });
+  document.getElementById("more").addEventListener("click", function () {
+    var panel = document.getElementById("more-panel");
+    var open = this.getAttribute("aria-expanded") === "true";
+    this.setAttribute("aria-expanded", String(!open));
+    panel.hidden = open;
+  });
+  var dialog = document.getElementById("offer-dialog");
+  document.getElementById("offer").addEventListener("click", function () { dialog.showModal(); });
+  document.getElementById("offer-close").addEventListener("click", function () { dialog.close(); });
+  dialog.addEventListener("close", function () { document.getElementById("offer").focus(); });
+</script>
+</body>
+</html>

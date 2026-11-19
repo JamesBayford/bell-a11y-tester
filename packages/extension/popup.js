@@ -77,8 +77,20 @@ function renderChecks(selected) {
 function applyKeyboardOnly() {
   const on = $("keyboard-only").checked;
   for (const input of document.querySelectorAll('input[name="check"]')) input.disabled = on && !KEYBOARD_CHECKS.has(input.value);
-  $("submit-forms").disabled = on;
+  const lite = document.querySelector('input[name="scan"][value="lite"]');
+  lite.disabled = on;
+  if (on && lite.checked) document.querySelector('input[name="scan"][value="full"]').checked = true;
   $("run-help").textContent = on ? KEYBOARD_RUN_HELP : NVDA_RUN_HELP;
+  applyScan();
+}
+
+const scanType = () => document.querySelector('input[name="scan"]:checked')?.value ?? "full";
+
+// The check list is only for "Choose checks"; form submission only applies when the forms check can run.
+function applyScan() {
+  const scan = scanType();
+  $("checks-box").hidden = scan !== "custom";
+  $("submit-forms").disabled = $("keyboard-only").checked || scan === "lite";
 }
 
 function setStatus(text, isError = false) {
@@ -132,11 +144,12 @@ async function init() {
   if (!testable) $("page-url").textContent += " (this page can't be tested)";
   $("use-login").disabled = !/^https?:/i.test(pageUrl);
 
-  const saved = await chrome.storage.local.get(["tester", "checks", "mode", "submitForms", "keyboardOnly"]);
+  const saved = await chrome.storage.local.get(["tester", "checks", "mode", "submitForms", "keyboardOnly", "scan"]);
   renderChecks(saved.checks);
   $("tester").value = saved.tester ?? "";
   $("submit-forms").checked = saved.submitForms === true;
   $("keyboard-only").checked = saved.keyboardOnly === true;
+  for (const radio of document.querySelectorAll('input[name="scan"]')) radio.checked = radio.value === (saved.scan ?? "full");
   applyKeyboardOnly();
   for (const radio of document.querySelectorAll('input[name="mode"]')) radio.checked = radio.value === (saved.mode ?? "auto");
 
@@ -157,9 +170,12 @@ $("setup").addEventListener("submit", async (event) => {
     }
   }
   const keyboardOnly = $("keyboard-only").checked;
+  const scan = scanType();
   const ticked = [...document.querySelectorAll('input[name="check"]:checked')].map((i) => i.value);
-  const checks = keyboardOnly ? ticked.filter((id) => KEYBOARD_CHECKS.has(id)) : ticked;
-  if (checks.length === 0) {
+  const all = CHECKS.map(([id]) => id);
+  const chosen = scan === "custom" ? ticked : all;
+  const checks = keyboardOnly ? chosen.filter((id) => KEYBOARD_CHECKS.has(id)) : chosen;
+  if (scan !== "lite" && checks.length === 0) {
     $("status").hidden = false;
     setStatus(keyboardOnly ? "Choose widgets or Tab order for a keyboard-only test." : "Choose at least one check.", true);
     return;
@@ -167,11 +183,16 @@ $("setup").addEventListener("submit", async (event) => {
   const mode = document.querySelector('input[name="mode"]:checked')?.value ?? "auto";
   const tester = $("tester").value.trim();
   const scope = $("scope").value.trim();
-  const submitForms = $("submit-forms").checked;
-  await chrome.storage.local.set({ tester, checks: ticked, mode, submitForms, keyboardOnly });
+  const submitForms = $("submit-forms").checked && !$("submit-forms").disabled;
+  await chrome.storage.local.set({ tester, checks: ticked, mode, submitForms: $("submit-forms").checked, keyboardOnly, scan });
 
-  const request = keyboardOnly ? { url: pageUrl, mode, keyboardOnly, checks } : { url: pageUrl, mode, submitForms };
-  if (!keyboardOnly && checks.length < CHECKS.length) request.checks = checks;
+  const request = { url: pageUrl, mode };
+  if (keyboardOnly) Object.assign(request, { keyboardOnly, checks });
+  else if (scan === "lite") request.lite = true;
+  else {
+    request.submitForms = submitForms;
+    if (checks.length < CHECKS.length) request.checks = checks;
+  }
   if (tester) request.tester = tester;
   if (scope) request.scope = scope;
   if (useLogin) {
@@ -187,6 +208,7 @@ $("setup").addEventListener("submit", async (event) => {
 });
 
 $("keyboard-only").addEventListener("change", applyKeyboardOnly);
+for (const radio of document.querySelectorAll('input[name="scan"]')) radio.addEventListener("change", applyScan);
 $("open-report").addEventListener("click", () => chrome.runtime.sendMessage({ cmd: "openReport" }));
 $("new-test").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ cmd: "reset" });

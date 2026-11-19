@@ -66,6 +66,8 @@ export interface AuditOptions {
    * widgets check also Tabs through opened menus and dialogs. Checks default to widgets and tabOrder; axe and links are allowed.
    */
   keyboardOnly?: boolean;
+  /** Quick check: only LITE_CHECKS (headings, axe, tabOrder). Needs NVDA; not with keyboardOnly or checks. */
+  lite?: boolean;
   onProgress?: (event: { checkId: CheckId; phase: "start" | "done"; status?: CheckResult["status"] }) => void;
 }
 
@@ -86,6 +88,7 @@ const RUN_ORDER = ["headings", "landmarks", "forms", "quickNav", "widgets", "axe
 // Checks that need no screen reader.
 const KEYBOARD_CHECKS: ReadonlySet<CheckId> = new Set(["widgets", "axe", "tabOrder", "links"]);
 const KEYBOARD_DEFAULT_CHECKS: readonly CheckId[] = ["widgets", "tabOrder"];
+export const LITE_CHECKS: readonly CheckId[] = ["headings", "axe", "tabOrder"];
 const KEYBOARD_NOTE =
   "Keyboard-only run: NVDA was not started, so screen reader announcements (names, roles, states) were not checked.";
 const KEYBOARD_OPEN_PAGE = "Open the page in Chrome";
@@ -191,7 +194,11 @@ export async function validateAuditOptions(opts: AuditOptions): Promise<CheckId[
     throw new Error("runAudit: keyboardOnly must be true or false.");
   }
   const keyboardOnly = opts.keyboardOnly === true;
-  const requested = opts.checks ?? (keyboardOnly ? KEYBOARD_DEFAULT_CHECKS : RUN_ORDER);
+  if (opts.lite !== undefined && typeof opts.lite !== "boolean") throw new Error("runAudit: lite must be true or false.");
+  const lite = opts.lite === true;
+  if (lite && keyboardOnly) throw new Error("runAudit: a lite scan needs NVDA, so it cannot be keyboard-only.");
+  if (lite && opts.checks !== undefined) throw new Error("runAudit: use lite or checks, not both.");
+  const requested = opts.checks ?? (keyboardOnly ? KEYBOARD_DEFAULT_CHECKS : lite ? LITE_CHECKS : RUN_ORDER);
   if (requested.length === 0) throw new Error("runAudit: checks must not be empty.");
   const seen = new Set<CheckId>();
   for (const id of requested) {
@@ -331,6 +338,7 @@ export async function runAudit(opts: AuditOptions, driver: ScreenReaderDriver): 
     ...(query !== undefined && { queryHash: query }),
     ...(component && { component: true }),
     ...(keyboardOnly && { keyboardOnly: true }),
+    ...(opts.lite === true && { lite: true }),
     checks,
     screenReader: meta.screenReader,
     browser: meta.browser,

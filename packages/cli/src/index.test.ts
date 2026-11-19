@@ -217,6 +217,16 @@ describe("main: options mapping", () => {
     );
   });
 
+  it("maps --lite to lite with NVDA and documents it", async () => {
+    const t = setup();
+    expect(await main(["--url", "https://example.com/", "--lite"], t.deps)).toBe(0);
+    expect(t.optsPassed()?.lite).toBe(true);
+    expect(t.createDriver).toHaveBeenCalled();
+    const help = setup();
+    await main(["--help"], help.deps);
+    expect(help.out.join("\n")).toContain("--lite                  Quick check with NVDA: headings, axe and tabOrder only.");
+  });
+
   it("maps --keyboard-only to keyboardOnly with a KeyboardDriver, never creating NVDA, on any platform", async () => {
     const t = setup(undefined, { platform: "linux" });
     expect(await main(["--url", "https://example.com/", "--keyboard-only"], t.deps)).toBe(0);

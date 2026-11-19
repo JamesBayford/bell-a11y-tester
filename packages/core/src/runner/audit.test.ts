@@ -505,3 +505,17 @@ describe("runAudit: keyboard only", { timeout: 60_000 }, () => {
     expect(tabOrder?.transcript.some((s) => s.action === "Tab" && s.element?.selector === "#last")).toBe(true);
   });
 });
+
+describe("runAudit: lite", { timeout: 60_000 }, () => {
+  it("runs only headings, axe and tabOrder, and records the scan type", async () => {
+    const { run } = await runAudit({ url, outDir: freshDir(), headless: true, lite: true, screenshots: false }, new FakeDriver());
+    expect(run.meta.checks).toEqual(["headings", "axe", "tabOrder"]);
+    expect(run.results.map((r) => r.checkId)).toEqual(["headings", "axe", "tabOrder"]);
+    expect(run.meta.lite).toBe(true);
+  });
+
+  it("cannot be combined with keyboard only or an explicit check list", async () => {
+    await expect(audit({ lite: true, keyboardOnly: true, checks: undefined }, new KeyboardDriver())).rejects.toThrow(/lite scan needs NVDA/);
+    await expect(audit({ lite: true, checks: ["axe"] })).rejects.toThrow(/use lite or checks, not both/);
+  });
+});
