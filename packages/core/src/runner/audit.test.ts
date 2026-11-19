@@ -461,8 +461,10 @@ describe("runAudit: keyboard only", { timeout: 60_000 }, () => {
         '<button id="empty" type="button"></button> <button id="plain" type="button">Plain</button> <a href="#x">Next</a>' +
         ' <a id="gone" href="#y" onfocus="blur()">Gone</a> <a id="last" href="#z">Last</a>' +
         '<div id="card">Open card</div><span id="react">React tile</span><div id="prop">Prop tile</div>' +
-        '<div id="wrap"><a href="#w">Inside</a> wrapper</div></main>' +
+        '<div id="wrap"><a href="#w">Inside</a> wrapper</div>' +
+        '<div id="swipe" class="swiper"><div style="cursor: grab">Slide 1</div></div></main>' +
         '<script>document.getElementById("card").addEventListener("click", function () {});' +
+        'document.getElementById("swipe").addEventListener("click", function () {});' +
         'document.getElementById("react")["__reactProps$x1"] = { onClick: function () {} };' +
         'document.getElementById("prop").onclick = function () {};' +
         'document.getElementById("wrap").addEventListener("click", function () {});</script></body></html>',
@@ -493,10 +495,14 @@ describe("runAudit: keyboard only", { timeout: 60_000 }, () => {
       ["interactive-not-focusable", "#card"],
       ["interactive-not-focusable", "#react"],
       ["interactive-not-focusable", "#prop"],
+      ["interactive-not-focusable", "#swipe"],
     ]);
     expect(issues[2]?.actual).toBe("click event listener; not in the Tab order");
     expect(issues[3]?.actual).toBe("React onClick handler; not in the Tab order");
     expect(issues[4]?.actual).toBe("onclick property; not in the Tab order");
+    // A swipe carousel is described as a drag area, not a click target (feedback round 3).
+    expect(issues[5]?.message).toMatch(/^This area can be dragged or swiped with a mouse/);
+    expect(issues[2]?.message).toBe("This element looks clickable but cannot be reached with Tab.");
     expect(issues[0]?.stepsToReproduce[0]).toBe("Open the page in Chrome");
     expect(issues.flatMap((i) => i.stepsToReproduce).some((s) => s.includes("NVDA"))).toBe(false);
     const tabOrder = run.results.find((r) => r.checkId === "tabOrder");

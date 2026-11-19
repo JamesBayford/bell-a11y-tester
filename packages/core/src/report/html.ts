@@ -52,7 +52,7 @@ const REVIEW_SCRIPT = `(function () {
   function isAccepted(k) { return !!accepted[k]; }
   function earlier(k) { return isAccepted(k) && accepted[k].runKey !== data.runKey; }
   function applyHide() {
-    var blocks = document.querySelectorAll(".issue, li[data-accept]");
+    var blocks = document.querySelectorAll(".issue");
     var old = 0;
     for (var i = 0; i < blocks.length; i++) {
       var a = blocks[i];
@@ -70,6 +70,36 @@ const REVIEW_SCRIPT = `(function () {
     }
     var count = document.getElementById("accepted-count");
     if (count) count.textContent = old === 0 ? "" : old + (old === 1 ? " item" : " items") + " reviewed in earlier scans " + (showBox.checked ? "shown." : "hidden.");
+    sortReview();
+  }
+  // Needs-review items marked fine (now or in an earlier scan) or dismissed move to the "Reviewed" list, in report order.
+  function sortReview() {
+    var todo = document.getElementById("review-todo");
+    var done = document.getElementById("review-done-list");
+    if (!todo || !done) return;
+    var items = Array.prototype.slice.call(document.querySelectorAll("#review-todo > li, #review-done-list > li"));
+    items.sort(function (a, b) { return Number(a.getAttribute("data-order")) - Number(b.getAttribute("data-order")); });
+    var nTodo = 0, nDone = 0;
+    items.forEach(function (li) {
+      var keys = list(li, "data-accept");
+      var s = state[ids(li)[0]];
+      var fine = keys.length > 0 && keys.every(isAccepted);
+      var note = li.querySelector(".reviewed-note");
+      if (fine || dismissed(s)) {
+        var when = fine && earlier(keys[0]) ? "reviewed and fine in an earlier scan (" + new Date(accepted[keys[0]].at).toLocaleDateString() + ")" : fine ? "reviewed and fine in this scan" : s.verdict === "false-positive" ? "marked as a false positive" : "marked fine after review";
+        note.textContent = " — " + when;
+        done.appendChild(li);
+        nDone++;
+      } else {
+        note.textContent = "";
+        todo.appendChild(li);
+        nTodo++;
+      }
+    });
+    document.getElementById("review-todo-count").textContent = String(nTodo);
+    document.getElementById("review-done-count").textContent = String(nDone);
+    document.getElementById("review-done").hidden = nDone === 0;
+    document.getElementById("review-todo-empty").hidden = nTodo > 0;
   }
   function update() {
     var n = 0, d = 0;
@@ -308,19 +338,21 @@ ${model.notes.length > 0 && html`<h3>Notes</h3><ul>${model.notes.map((n) => html
 }
 
 function renderReview(model: ReportModel): Safe {
-  const items = model.needsReview.map((i) => {
+  const items = model.needsReview.map((i, order) => {
     const r = model.issues[i];
     if (r === undefined) return html``;
     const selector = r.issue.element?.selector;
-    return html`<li data-accept="${acceptKey(r)}"><a href="${issueAnchor(i)}">Issue ${i + 1}: ${r.ruleTitle}</a>${selector !== undefined && html` <code>${selector}</code>`}</li>`;
+    return html`<li data-accept="${acceptKey(r)}" data-issue="${i + 1}" data-order="${order}"><a href="${issueAnchor(i)}">Issue ${i + 1}: ${r.ruleTitle}</a>${selector !== undefined && html` <code>${selector}</code>`}<span class="reviewed-note"></span></li>`;
   });
-  return html`<section aria-labelledby="review-h"><h2 id="review-h">Needs manual review (${model.needsReview.length})</h2>
+  return html`<section aria-labelledby="review-h"><h2 id="review-h">Needs manual review (<span id="review-todo-count">${model.needsReview.length}</span>)</h2>
 ${
   items.length === 0
     ? html`<p>None.</p>`
-    : html`<p>When you have checked an item and it is fine, choose "Reviewed and fine" on it. It will be hidden in later scans of this page in this browser.</p>
-<p><label><input type="checkbox" id="show-accepted"> Show items reviewed in earlier scans</label> <span id="accepted-count" role="status"></span></p>
-<ul>${items}</ul>`
+    : html`<p>When you have checked an item and it is fine, choose "Reviewed and fine" on it. It moves to the "Reviewed" list below, and its details are hidden in later scans of this page in this browser.</p>
+<p><label><input type="checkbox" id="show-accepted"> Show details of items reviewed in earlier scans</label> <span id="accepted-count" role="status"></span></p>
+<ul id="review-todo">${items}</ul>
+<p id="review-todo-empty" hidden>Everything in this list has been reviewed.</p>
+<details id="review-done" hidden><summary>Reviewed (<span id="review-done-count">0</span>)</summary><ul id="review-done-list"></ul></details>`
 }</section>`;
 }
 

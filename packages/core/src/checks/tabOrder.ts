@@ -521,11 +521,20 @@ async function check(session: Session, transcript: TranscriptStep[], maxStops: n
     );
   const clickableIssues = clickables.map((c) =>
     makeIssue("interactive-not-focusable", {
-      message: "This element looks clickable but cannot be reached with Tab.",
+      message: c.drag
+        ? "This area can be dragged or swiped with a mouse (the cursor changes over it), but cannot be reached with Tab."
+        : "This element looks clickable but cannot be reached with Tab.",
       element: c.element,
-      expected: "reachable with Tab and operable with Enter/Space",
+      expected: c.drag
+        ? "keyboard controls that do the same, e.g. Previous/Next buttons reachable with Tab"
+        : "reachable with Tab and operable with Enter/Space",
       actual: `${c.evidence.join(", ")}; not in the Tab order`,
-      stepsToReproduce: ["Open the page in Chrome", `Press Tab through ${where}`, `Focus never reaches ${c.element.selector}`],
+      stepsToReproduce: [
+        "Open the page in Chrome",
+        `Press Tab through ${where}`,
+        `Focus never reaches ${c.element.selector}`,
+        ...(c.drag ? ["Check whether another control lets keyboard users move through the content"] : []),
+      ],
       transcriptRefs: [],
     }),
   );

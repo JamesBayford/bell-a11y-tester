@@ -32,6 +32,8 @@ export interface UnfocusableClickable {
   element: ElementRef;
   /** e.g. "onclick attribute", 'role "button"', "pointer cursor". */
   evidence: string[];
+  /** A drag or swipe area (grab cursor or carousel library), not a click target. */
+  drag: boolean;
 }
 
 const HELPERS = `
@@ -130,7 +132,9 @@ const UNFOCUSABLE_CLICKABLE_FN = `function (scopeSel, limit, widgetRoles) {
     var box = el.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) continue;
     if (focusableAncestor(el) || descendants(el, []).some(focusable) || roving(el, role)) continue;
-    found.push({ element: ref(el), evidence: evidence });
+    var grab = [el].concat(Array.prototype.slice.call(el.children)).some(function (n) { return /grab/.test(getComputedStyle(n).cursor); });
+    var carousel = /(?:^|[\\s_-])(?:swiper|carousel|slider|slick|splide|glide|flickity)(?:$|[\\s_-])/i.test(el.getAttribute("class") || "");
+    found.push({ element: ref(el), evidence: evidence, drag: grab || carousel });
   }
   return found;
 }`;

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bell A11y Tester",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Runs NVDA screen reader and automated accessibility tests on the current page.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6Or9LBZygX9NYSfXSKw+6K6Cp9IGoXkkuucOhc0SrHJpHRzGsgHISGUdz3ztaSxcvdsq8FdQLW6JXuzToYH9Wrd3mEBzIoHPO0OsvE+c46XdcQK1u2AusWJjMcFpvUNXRvhqNMTJ7nT4l3PFUfOa/MZzbbCfmPS/bsPtlyuI+y5j4Ls81LLSGCpLBGLBvVICsq9exdscLKWp8jTnEdND3BbhYLL5b/W5P8RM9EOP9XQ08J5/tQV8W/r4KrWAeT2GMh4VE8dUX+JSDfR3WlnujxYjxJzS58Z1uHwCAyOhrdhe9KgIqt3ksqLKRQjqLO8QSHhjie/bmDsXBzX3CeoOnQIDAQAB",
   "permissions": [

@@ -290,8 +290,8 @@ describe("renderReportHtml", () => {
     expect(html).toContain("<ol><li>Open the page</li><li>Press Tab</li></ol>");
     expect(html).toContain("<li>Action: Tab. Heard: button. Expected: a name. Result: Not as expected.</li>");
     expect(html).toContain("<pre><code>&lt;button&gt;&lt;/button&gt;</code></pre>");
-    expect(html).toContain('<h2 id="review-h">Needs manual review (1)</h2>');
-    expect(html).toMatch(/<li data-accept="[0-9a-f]{16}"><a href="#issue-\d+">Issue \d+: Confirm focus order matches visual order<\/a> <code>#c<\/code><\/li>/);
+    expect(html).toContain('<h2 id="review-h">Needs manual review (<span id="review-todo-count">1</span>)</h2>');
+    expect(html).toMatch(/<li data-accept="[0-9a-f]{16}" data-issue="2" data-order="0"><a href="#issue-\d+">Issue \d+: Confirm focus order matches visual order<\/a> <code>#c<\/code><span class="reviewed-note"><\/span><\/li>/);
   });
 
   it("labels a keyboard-only run and its steps without screen reader wording", () => {
@@ -527,23 +527,32 @@ describe("writeReport", () => {
       const visual = page.getByRole("article", { name: /Confirm focus order matches visual order/ });
       await visual.getByRole("button", { name: "Reviewed and fine: hide in later scans" }).click();
       await page.getByRole("button", { name: "All 1 element reviewed and fine: hide in later scans" }).click();
+      // Reviewed items leave the to-do list at once, in this scan too (feedback round 3).
+      expect(await page.locator("#review-todo-count").textContent()).toBe("0");
+      expect(await page.locator("#review-todo li").count()).toBe(0);
+      expect(await page.locator("#review-done-count").textContent()).toBe("2");
+      expect(await page.locator("#review-done-list li").first().textContent()).toContain("reviewed and fine in this scan");
+      expect(await page.locator("#review-todo-empty").isVisible()).toBe(true);
       await page.reload();
       expect(await visual.isVisible()).toBe(true);
       expect(await visual.getByRole("button", { name: "Reviewed and fine: hide in later scans" }).getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator("#review-done-count").textContent()).toBe("2");
 
       await page.goto(pathToFileURL(second).href);
       expect(await visual.isHidden()).toBe(true);
       expect(await page.getByRole("heading", { name: "Colour contrast: Needs manual review (1 element)" }).isHidden()).toBe(true);
       expect(await page.getByRole("heading", { name: "Colour contrast: Fail (2 elements)" }).isVisible()).toBe(true);
-      expect(await page.locator("#review-h ~ ul li:visible").count()).toBe(0);
+      expect(await page.locator("#review-todo li").count()).toBe(0);
+      expect(await page.locator("#review-done-list li").first().textContent()).toContain("reviewed and fine in an earlier scan");
       expect(await page.locator("#accepted-count").textContent()).toBe("2 items reviewed in earlier scans hidden.");
-      await page.getByLabel("Show items reviewed in earlier scans").check();
+      await page.getByLabel("Show details of items reviewed in earlier scans").check();
       expect(await visual.isVisible()).toBe(true);
 
-      // Un-marking brings it back for later scans.
+      // Un-marking brings it back to the to-do list.
       await visual.getByRole("button", { name: "Reviewed and fine: hide in later scans" }).click();
-      await page.getByLabel("Show items reviewed in earlier scans").uncheck();
+      await page.getByLabel("Show details of items reviewed in earlier scans").uncheck();
       expect(await visual.isVisible()).toBe(true);
+      expect(await page.locator("#review-todo-count").textContent()).toBe("1");
       expect(errors).toEqual([]);
     } finally {
       await browser.close();
