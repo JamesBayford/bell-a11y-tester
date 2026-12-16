@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build project
+        run: npm run build
+
+      - name: Package extension
+        run: node scripts/build-extension.mjs
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Release version: $VERSION"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: dist/bell-a11y-extension.zip
+          body: |
+            # Bell A11y Tester v${{ steps.version.outputs.version }}
+
+            ## Installation Instructions
+
+            ### For Chrome Extension
+            1. Download `bell-a11y-extension.zip` from the assets below
+            2. Extract the ZIP file to a folder
+            3. Open Chrome and go to `chrome://extensions/`
+            4. Enable "Developer mode" (toggle in the top right)
+            5. Click "Load unpacked"
+            6. Select the extracted folder and click "Select Folder"
+            7. The Bell A11y Tester should now appear in your extensions
+
+            ### For Command Line Tool
+            Install via npm:
+            ```bash
+            npm install -g @bell-a11y/cli
+            # or if using a private registry
+            npm install -g @bell-a11y/cli --registry https://your-registry-url
+            ```
+
+            ## Features
+            - Full-page and component accessibility testing
+            - NVDA screen reader integration
+            - Keyboard navigation testing
+            - Automated axe-core checks
+            - Interactive test reports
+
+            ## Requirements
+            - **Chrome Extension**: Chrome/Chromium browser
+            - **CLI Tool**: Node.js 20+
+
+            ---
+            See the [README](https://github.com/${{ github.repository }}) for more information.
