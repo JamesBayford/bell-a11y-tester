@@ -94,13 +94,18 @@ function isComparableRun(value: unknown, key: string): value is RunResult {
   if (meta.storyVariant !== undefined && typeof meta.storyVariant !== "string") return false;
   if (meta.queryHash !== undefined && typeof meta.queryHash !== "string") return false;
   if (meta.component !== undefined && typeof meta.component !== "boolean") return false;
-  const { url, scope, storyId, storyVariant, queryHash, component } = meta;
-  return historyKey({ url, scope, storyId, storyVariant, queryHash, component }) === key;
+  if (meta.keyboardOnly !== undefined && typeof meta.keyboardOnly !== "boolean") return false;
+  if (meta.lite !== undefined && typeof meta.lite !== "boolean") return false;
+  const { url, scope, storyId, storyVariant, queryHash, component, keyboardOnly, lite } = meta;
+  return historyKey({ url, scope, storyId, storyVariant, queryHash, component, keyboardOnly, lite }) === key;
 }
 
 export async function loadPreviousRun(
   dir: string,
-  meta: Pick<RunMeta, "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component" | "startedAt">,
+  meta: Pick<
+    RunMeta,
+    "url" | "scope" | "storyId" | "storyVariant" | "queryHash" | "component" | "keyboardOnly" | "lite" | "startedAt"
+  >,
 ): Promise<RunResult | undefined> {
   requireAbsolute(dir);
   const before = parseStartedAt(meta.startedAt);

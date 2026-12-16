@@ -116,6 +116,20 @@ describe("loadPreviousRun", () => {
     expect(await loadPreviousRun(dir, makeRun("2026-10-30T00:00:00.000Z").meta)).toBeUndefined();
   });
 
+  it.each(["keyboardOnly", "lite"] as const)("finds the previous %s run and keeps it apart from full runs", async (flag) => {
+    const flagged = (startedAt: string): RunResult => {
+      const run = makeRun(startedAt);
+      return { ...run, meta: { ...run.meta, [flag]: true } };
+    };
+    await saveRun(dir, makeRun("2026-10-02T00:00:00.000Z"));
+    await saveRun(dir, flagged("2026-10-01T00:00:00.000Z"));
+    const previous = await loadPreviousRun(dir, flagged("2026-10-30T00:00:00.000Z").meta);
+    expect(previous?.meta.startedAt).toBe("2026-10-01T00:00:00.000Z");
+    expect(previous?.meta[flag]).toBe(true);
+    const full = await loadPreviousRun(dir, makeRun("2026-10-30T00:00:00.000Z").meta);
+    expect(full?.meta.startedAt).toBe("2026-10-02T00:00:00.000Z");
+  });
+
   it("skips corrupt JSON, other schema versions and mismatched keys", async () => {
     await saveRun(dir, makeRun("2026-10-01T00:00:00.000Z"));
     const keyDir = join(dir, historyKey({ url: URL_A }));
