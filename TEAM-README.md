@@ -13,27 +13,28 @@ The Bell A11y Tester is an accessibility testing tool that helps QA and develope
 
 ---
 
-## 📥 Getting Started (Choose One)
+## 📥 Getting Started
 
-### Option A: Chrome Extension (Easiest - Recommended)
+### ⭐ Easy Setup (Recommended - 30 Seconds)
 
-**Best for**: QA testers and developers who want to test websites quickly
+**Best for**: Everyone - no technical knowledge needed!
 
-**Time**: 5 minutes
+👉 [Quick Start Guide: EASY-SETUP.md](./EASY-SETUP.md)
+
+**How it works:**
+1. Download `bell-a11y-setup.ps1`
+2. Double-click it
+3. Done! 
+
+### Alternative: Manual Setup
+
+If you prefer manual installation:
 
 👉 [Read the Chrome Extension Installation Guide](./TEAM-INSTALLATION.md#installation-chrome-extension)
 
-### Option B: Command Line Tool
-
-**Best for**: Developers and CI/CD automation
-
-**Time**: 2 minutes
+### Command Line Tool (For CI/CD)
 
 👉 [Read the CLI Installation Guide](./TEAM-INSTALLATION.md#installation-command-line-tool)
-
-### Option C: Both
-
-You can use both! The extension for quick manual testing, and the CLI for automated testing.
 
 ---
 
