@@ -1,31 +1,40 @@
 # Bell A11y Tester - Easy Setup for Windows
 
-**This is the simplest way to get started. Just two clicks!**
+**Complete setup in one step. Everything is installed automatically!**
 
 ---
 
-## ⚡ Quick Start (2 Minutes)
+## ⚡ Quick Start (5 Minutes - Fully Automatic)
 
 ### Step 1: Download
 1. Go to: https://github.com/JamesBayford/bell-a11y-tester/releases
-2. Download: **bell-a11y-installer.exe**
+2. Download: **bell-a11y-complete-setup.ps1**
 3. Save it somewhere (like Downloads or Desktop)
 
 ### Step 2: Run
-1. Find the installer file
-2. **Double-click** it
-3. Click "Next" and "Finish"
-4. **Done!** ✅
+1. **Right-click** the file
+2. Click **"Run with PowerShell"**
+3. Click **"Yes"** if asked about permissions
+4. Wait while it installs everything
+5. **Done!** ✅
+
+### What Gets Installed Automatically
+- ✅ **Node.js** (if you don't have it)
+- ✅ **NVDA** (the screen reader - if you don't have it)
+- ✅ **Bell A11y Tester Helper** (Chrome integration)
+- ✅ All connections registered and ready to use
 
 ---
 
 ## 🎉 That's It!
 
-The extension will now:
-- ✅ Work in Chrome
-- ✅ Let you test websites
-- ✅ Show results immediately
-- ✅ Automatically check for updates
+The script will automatically:
+- ✅ Check if Node.js is installed (installs if missing)
+- ✅ Check if NVDA is installed (installs if missing)
+- ✅ Register the Bell A11y Tester with Chrome
+- ✅ Set everything up and ready to use
+
+You don't need to do anything else!
 
 ---
 

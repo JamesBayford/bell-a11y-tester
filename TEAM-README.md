@@ -15,37 +15,44 @@ The Bell A11y Tester is an accessibility testing tool that helps QA and develope
 
 ## 📥 Getting Started
 
-### ⭐ Easy Setup (Recommended - 30 Seconds)
+### ⭐ Easy Setup (Recommended - 5 Minutes Total)
 
-**Best for**: Everyone - no technical knowledge needed!
+**Best for**: Everyone - everything installs automatically!
 
 👉 [Quick Start Guide: EASY-SETUP.md](./EASY-SETUP.md)
 
+**Automatically installs:**
+- ✅ Node.js (if you don't have it)
+- ✅ NVDA screen reader (if you don't have it)
+- ✅ Bell A11y Tester Helper
+- ✅ Chrome integration
+
 **How it works:**
-1. Download `bell-a11y-setup.ps1`
-2. Double-click it
-3. Done! 
+1. Download `bell-a11y-complete-setup.ps1` from [GitHub Releases](https://github.com/JamesBayford/bell-a11y-tester/releases)
+2. Right-click and select **"Run with PowerShell"**
+3. Done! Everything is installed and ready to use
 
 ### Alternative: Manual Setup
 
-If you prefer manual installation:
+If you prefer manual installation or for troubleshooting:
 
-👉 [Read the Chrome Extension Installation Guide](./TEAM-INSTALLATION.md#installation-chrome-extension)
-
-### Command Line Tool (For CI/CD)
-
-👉 [Read the CLI Installation Guide](./TEAM-INSTALLATION.md#installation-command-line-tool)
+👉 [Read the Manual Installation Guide](./TEAM-INSTALLATION.md)
 
 ---
 
 ## 📍 Where to Download
 
-**Chrome Extension**:
-1. Go to [GitHub Releases](https://github.com/bell-canada/bell-a11y-tester/releases)
-2. Download `bell-a11y-extension.zip` from the latest release
-3. Extract and load into Chrome
+**Complete Setup** (Recommended):
+1. Go to [GitHub Releases](https://github.com/JamesBayford/bell-a11y-tester/releases)
+2. Download `bell-a11y-complete-setup.ps1`
+3. Run it - everything installs automatically!
 
-**Command Line Tool**:
+**Chrome Extension Only** (if you already have Node.js and NVDA):
+1. Go to [GitHub Releases](https://github.com/JamesBayford/bell-a11y-tester/releases)
+2. Download `bell-a11y-extension.zip`
+3. Extract and load into Chrome (see [TEAM-INSTALLATION.md](./TEAM-INSTALLATION.md))
+
+**Command Line Tool** (for CI/CD):
 ```bash
 npm install -g @bell-a11y/cli
 ```
@@ -70,24 +77,20 @@ npm install -g @bell-a11y/cli
 | [README.md](./README.md) | Developers | Project overview and architecture |
 | [RELEASE-PROCESS.md](./RELEASE-PROCESS.md) | Maintainers | How to publish new versions |
 
----
-
 ## ⚙️ System Requirements
 
-### For Chrome Extension
-- Google Chrome, Brave, Edge, or any Chromium-based browser
-- Windows, Mac, or Linux
-- 50 MB free disk space
+**The complete setup script automatically handles all of this!**
 
-### For NVDA Screen Reader Tests (Optional)
-- NVDA 2024+ (free, download from [nvaccess.org](https://www.nvaccess.org/))
-- Windows only
-- Uses native messaging (requires setup)
+You just need:
+- Windows 10 or later
+- Administrator access (to install software)
+- Internet connection (to download dependencies)
 
-### For Command Line Tool
-- Node.js 20+ ([Download here](https://nodejs.org/))
-- macOS, Linux, or Windows
-- npm (comes with Node.js)
+**That's it!** The installer will handle:
+- ✅ Node.js 20+ (auto-installs if missing)
+- ✅ NVDA 2024+ (auto-installs if missing)
+- ✅ Chrome, Edge, Brave, or any Chromium browser
+- ✅ 50 MB free disk space
 
 ---
 
@@ -95,48 +98,53 @@ npm install -g @bell-a11y/cli
 
 ### Common Issues
 
-**Chrome Extension won't load?**
-→ Make sure you extracted the ZIP file and it contains `manifest.json`
+**Setup script won't run?**
+→ Right-click the .ps1 file → Click "Run with PowerShell" → Click "Yes" if asked about permissions
 
-**Tests failing with "helper not found"?**
-→ Ask your team lead for setup help (requires native messaging configuration)
+**Permission denied error?**
+→ Run PowerShell as Administrator (right-click → Run as Administrator) and try again
 
-**npm install fails?**
-→ Check your internet connection and that Node.js is installed
+**Downloads are slow?**
+→ The script will retry if downloads fail. Check your internet connection and try again.
+
+**Installation failed partway through?**
+→ Run the setup script again - it will detect what's already installed and continue
 
 ### Get Help
 
-1. Check [TEAM-INSTALLATION.md](./TEAM-INSTALLATION.md#troubleshooting) for answers
-2. Ask your team's QA lead or accessibility champion
-3. Report issues on [GitHub Issues](https://github.com/bell-canada/bell-a11y-tester/issues)
+1. Check [EASY-SETUP.md](./EASY-SETUP.md) for quick answers
+2. Check [TEAM-INSTALLATION.md](./TEAM-INSTALLATION.md#troubleshooting) for detailed troubleshooting
+3. Ask your team's QA lead or accessibility champion
+4. Report issues on [GitHub Issues](https://github.com/JamesBayford/bell-a11y-tester/issues)
 
 ---
 
 ## 📦 Staying Up to Date
 
-### Chrome Extension
-When a new version is released:
-1. Download the latest `bell-a11y-extension.zip`
-2. Extract to a new folder
-3. Remove old version from Chrome
-4. Load the new version
+### Automatic Updates
 
-### Command Line Tool
-```bash
-npm install -g @bell-a11y/cli@latest
-```
+The Bell A11y Tester checks for new versions automatically and notifies you when updates are available. 
+
+Just update when you see the notification!
+
+### Manual Check
+
+To check for updates:
+1. Click the Bell A11y Tester extension icon
+2. Click the info icon (ℹ️)
+3. It will show your current version and check for updates
 
 ---
 
 ## 💡 Tips
 
-✅ **Keyboard Only Mode** - For faster tests without NVDA, check "Keyboard only" in the extension
+✅ **NVDA is Included** - The setup automatically installs NVDA if you don't have it. This is the core feature of the tool.
 
-✅ **Custom Scope** - Test just one component with CSS selectors instead of the whole page
+✅ **Screen Reader Testing** - Open any website and use the tool to test with NVDA for real screen reader compatibility
 
-✅ **Test as Component** - Skip full-page rules when testing isolated components
+✅ **Automated Tests** - Run accessibility tests without manual interaction
 
-✅ **Save Reports** - Export reports as JSON to share with the team and track fixes
+✅ **Save Reports** - Export reports to share with your team and track fixes over time
 
 ---
 

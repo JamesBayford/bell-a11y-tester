@@ -59,9 +59,9 @@ async function main() {
       );
       console.warn(`    Expected at: ${nsisPath}`);
       console.log(
-        "\n💡 For now, creating a PowerShell installer alternative...\n"
+        "\n💡 For now, using comprehensive PowerShell installer...\n"
       );
-      createPowerShellInstaller(distDir);
+      copyPowerShellInstaller(distDir);
       return;
     }
 
@@ -104,53 +104,22 @@ async function main() {
   }
 }
 
-// Fallback: Create PowerShell installer if NSIS not available
-function createPowerShellInstaller(distDir) {
-  const psInstaller = `
-# Bell A11y Tester - Automatic Setup
-# This script downloads and installs the helper with one click
-
-Write-Host "🚀 Installing Bell A11y Tester Helper..." -ForegroundColor Green
-
-$ErrorActionPreference = "Stop"
-
-# Navigate to tool directory
-$toolDir = Read-Host "Enter the path to bell-a11y-tester folder (default: current dir)"
-if (-not $toolDir) {
-  $toolDir = Get-Location
-}
-
-if (-not (Test-Path "$toolDir/scripts/install-host.ps1")) {
-  Write-Host "❌ Error: install-host.ps1 not found in $toolDir" -ForegroundColor Red
-  Write-Host "Make sure you're in the bell-a11y-tester directory" -ForegroundColor Yellow
-  Read-Host "Press Enter to exit"
-  exit 1
-}
-
-# Run the installer
-Write-Host "Installing helper (this requires the bell-a11y-tester repo)..." -ForegroundColor Cyan
-Push-Location $toolDir
-try {
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-host.ps1
-  Write-Host "✅ Installation complete!" -ForegroundColor Green
-  Write-Host "You can now use the Bell A11y Tester extension." -ForegroundColor Green
-} catch {
-  Write-Host "❌ Installation failed: $_" -ForegroundColor Red
-} finally {
-  Pop-Location
-}
-
-Read-Host "Press Enter to close"
-`;
-
-  fs.writeFileSync(
-    path.join(distDir, "bell-a11y-setup.ps1"),
-    psInstaller
-  );
-
-  console.log("⚠️  NSIS not installed - created PowerShell alternative");
-  console.log("   File: bell-a11y-setup.ps1");
-  console.log("   Users can run this with: powershell -ExecutionPolicy Bypass -File bell-a11y-setup.ps1");
+// Fallback: Copy comprehensive PowerShell installer
+function copyPowerShellInstaller(distDir) {
+  const sourceInstaller = path.join(__dirname, "..", "dist", "bell-a11y-complete-setup.ps1");
+  const destInstaller = path.join(distDir, "bell-a11y-complete-setup.ps1");
+  
+  if (fs.existsSync(sourceInstaller)) {
+    fs.copyFileSync(sourceInstaller, destInstaller);
+    console.log("✅ Copied comprehensive installer");
+    console.log("   File: bell-a11y-complete-setup.ps1");
+    console.log("   This installer includes:");
+    console.log("     • Node.js auto-installation (if missing)");
+    console.log("     • NVDA auto-installation (if missing)");
+    console.log("     • Bell A11y Tester Helper registration");
+  } else {
+    console.warn("⚠️  Comprehensive installer not found at:", sourceInstaller);
+  }
 }
 
 main();

@@ -27,6 +27,9 @@ jobs:
       - name: Package extension
         run: node scripts/build-extension.mjs
 
+      - name: Build installer
+        run: npm run build-installer
+
       - name: Extract version from tag
         id: version
         run: |
@@ -37,13 +40,32 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          files: dist/bell-a11y-extension.zip
+          files: |
+            dist/bell-a11y-extension.zip
+            dist/bell-a11y-complete-setup.ps1
           body: |
             # Bell A11y Tester v${{ steps.version.outputs.version }}
 
-            ## Installation Instructions
+            ## ⚡ Easy Setup (Recommended)
 
-            ### For Chrome Extension
+            **For non-technical team members:**
+            1. Download `bell-a11y-complete-setup.ps1` from the assets below
+            2. Right-click it → "Run with PowerShell"
+            3. Click "Yes" if asked about permissions
+            4. Wait 5-10 minutes
+            5. Done! Everything is installed automatically
+
+            **What gets installed automatically:**
+            - Node.js (if missing)
+            - NVDA screen reader (if missing)
+            - Bell A11y Tester integration
+            - All dependencies configured
+
+            ---
+
+            ## 📦 Alternative Installation
+
+            ### For Chrome Extension Manual Install
             1. Download `bell-a11y-extension.zip` from the assets below
             2. Extract the ZIP file to a folder
             3. Open Chrome and go to `chrome://extensions/`
@@ -60,16 +82,23 @@ jobs:
             npm install -g @bell-a11y/cli --registry https://your-registry-url
             ```
 
-            ## Features
+            ---
+
+            ## ✨ Features
             - Full-page and component accessibility testing
             - NVDA screen reader integration
             - Keyboard navigation testing
             - Automated axe-core checks
             - Interactive test reports
+            - Automatic updates
 
-            ## Requirements
-            - **Chrome Extension**: Chrome/Chromium browser
+            ## 📋 Requirements
+            - **Easy Setup**: Windows 10+, internet connection
+            - **Chrome Extension**: Chrome/Chromium browser (Windows, Mac, Linux)
             - **CLI Tool**: Node.js 20+
 
             ---
+
             See the [README](https://github.com/${{ github.repository }}) for more information.
+            See [EASY-SETUP.md](https://github.com/${{ github.repository }}/blob/main/EASY-SETUP.md) for quick start guide.
+            See [TEAM-README.md](https://github.com/${{ github.repository }}/blob/main/TEAM-README.md) for team distribution guide.

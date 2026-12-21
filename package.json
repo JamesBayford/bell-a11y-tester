@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "build": "tsc -b packages/core packages/cli packages/host && node scripts/build-info.mjs",
+    "build-installer": "node scripts/build-installer.mjs",
     "typecheck": "tsc -b packages/core && tsc -p packages/cli --noEmit && tsc -p packages/host --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "test": "vitest run",
