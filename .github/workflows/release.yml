@@ -7,7 +7,8 @@ on:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # Windows: the helper bundle and installer are Windows-only and are zipped with PowerShell.
+    runs-on: windows-latest
     permissions:
       contents: write
 
@@ -16,7 +17,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install dependencies
         run: npm ci
@@ -27,78 +28,28 @@ jobs:
       - name: Package extension
         run: node scripts/build-extension.mjs
 
-      - name: Build installer
+      - name: Package helper and installer
         run: npm run build-installer
 
-      - name: Extract version from tag
-        id: version
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Release version: $VERSION"
-
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist/bell-a11y-setup.cmd
+            dist/bell-a11y-setup.ps1
+            dist/bell-a11y-helper.zip
             dist/bell-a11y-extension.zip
-            dist/bell-a11y-complete-setup.ps1
           body: |
-            # Bell A11y Tester v${{ steps.version.outputs.version }}
+            ## Install or update (Windows)
 
-            ## ⚡ Easy Setup (Recommended)
+            1. Download **bell-a11y-setup.cmd** below.
+            2. Double-click it. If Windows shows a blue "Windows protected your PC" box, click **More info** then **Run anyway**.
+            3. Wait for "Setup complete" (a few minutes the first time). It installs everything the tool needs:
+               Node.js if missing, the helper, the NVDA copy used for testing, and the test browser. No admin rights needed.
+            4. First time only: follow the on-screen steps to add the extension in Chrome (`chrome://extensions` → Developer mode → Load unpacked → Ctrl+V).
 
-            **For non-technical team members:**
-            1. Download `bell-a11y-complete-setup.ps1` from the assets below
-            2. Right-click it → "Run with PowerShell"
-            3. Click "Yes" if asked about permissions
-            4. Wait 5-10 minutes
-            5. Done! Everything is installed automatically
+            **Updating:** run the same `bell-a11y-setup.cmd` again, then close and reopen Chrome.
 
-            **What gets installed automatically:**
-            - Node.js (if missing)
-            - NVDA screen reader (if missing)
-            - Bell A11y Tester integration
-            - All dependencies configured
+            The other files (`bell-a11y-setup.ps1`, `bell-a11y-helper.zip`, `bell-a11y-extension.zip`) are used by the installer; you don't need to download them.
 
-            ---
-
-            ## 📦 Alternative Installation
-
-            ### For Chrome Extension Manual Install
-            1. Download `bell-a11y-extension.zip` from the assets below
-            2. Extract the ZIP file to a folder
-            3. Open Chrome and go to `chrome://extensions/`
-            4. Enable "Developer mode" (toggle in the top right)
-            5. Click "Load unpacked"
-            6. Select the extracted folder and click "Select Folder"
-            7. The Bell A11y Tester should now appear in your extensions
-
-            ### For Command Line Tool
-            Install via npm:
-            ```bash
-            npm install -g @bell-a11y/cli
-            # or if using a private registry
-            npm install -g @bell-a11y/cli --registry https://your-registry-url
-            ```
-
-            ---
-
-            ## ✨ Features
-            - Full-page and component accessibility testing
-            - NVDA screen reader integration
-            - Keyboard navigation testing
-            - Automated axe-core checks
-            - Interactive test reports
-            - Automatic updates
-
-            ## 📋 Requirements
-            - **Easy Setup**: Windows 10+, internet connection
-            - **Chrome Extension**: Chrome/Chromium browser (Windows, Mac, Linux)
-            - **CLI Tool**: Node.js 20+
-
-            ---
-
-            See the [README](https://github.com/${{ github.repository }}) for more information.
-            See [EASY-SETUP.md](https://github.com/${{ github.repository }}/blob/main/EASY-SETUP.md) for quick start guide.
-            See [TEAM-README.md](https://github.com/${{ github.repository }}/blob/main/TEAM-README.md) for team distribution guide.
+            Guide: [EASY-SETUP.md](https://github.com/${{ github.repository }}/blob/master/EASY-SETUP.md)

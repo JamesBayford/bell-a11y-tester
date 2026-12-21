@@ -1,96 +1,71 @@
 # Bell A11y Tester - Easy Setup for Windows
 
-**Complete setup in one step. Everything is installed automatically!**
+One file installs everything. Running the same file again updates everything.
 
 ---
 
-## ⚡ Quick Start (5 Minutes - Fully Automatic)
+## Install (about 5-10 minutes the first time)
 
-### Step 1: Download
-1. Go to: https://github.com/JamesBayford/bell-a11y-tester/releases
-2. Download: **bell-a11y-complete-setup.ps1**
-3. Save it somewhere (like Downloads or Desktop)
+1. Go to **https://github.com/JamesBayford/bell-a11y-tester/releases/latest**
+2. Under **Assets**, click **bell-a11y-setup.cmd** to download it.
+3. Double-click the downloaded file.
+   - If a blue **"Windows protected your PC"** box appears, click **More info**, then **Run anyway**.
+   - If Chrome warns about the download, choose **Keep**.
+4. A black window opens and shows progress. Leave it open until it says **Setup complete**.
+5. **First time only** - add the extension to Chrome. The setup window shows these same steps:
+   1. In Chrome, go to `chrome://extensions`
+   2. Turn on **Developer mode** (switch at the top right).
+   3. Click **Load unpacked**.
+   4. Click in the folder address bar at the top, press **Ctrl+V**, press **Enter**, then click **Select Folder**.
+      (Setup already copied the right folder location for you.)
+   5. Click the puzzle-piece icon in Chrome's toolbar and pin **Bell A11y Tester**.
 
-### Step 2: Run
-1. **Right-click** the file
-2. Click **"Run with PowerShell"**
-3. Click **"Yes"** if asked about permissions
-4. Wait while it installs everything
-5. **Done!** ✅
+### What setup installs for you
 
-### What Gets Installed Automatically
-- ✅ **Node.js** (if you don't have it)
-- ✅ **NVDA** (the screen reader - if you don't have it)
-- ✅ **Bell A11y Tester Helper** (Chrome integration)
-- ✅ All connections registered and ready to use
+No admin rights needed. Everything goes into your own user folder (`%LOCALAPPDATA%\BellA11yTester`).
 
----
-
-## 🎉 That's It!
-
-The script will automatically:
-- ✅ Check if Node.js is installed (installs if missing)
-- ✅ Check if NVDA is installed (installs if missing)
-- ✅ Register the Bell A11y Tester with Chrome
-- ✅ Set everything up and ready to use
-
-You don't need to do anything else!
+- **Node.js** - only if you don't already have a recent version (a private copy just for this tool).
+- **The helper** - the part that runs the tests on your computer, connected to Chrome.
+- **NVDA for testing** - the tool runs its own copy of NVDA. It does not change or replace any NVDA you already use.
+- **The test browser** - the tool opens pages in its own browser window while NVDA listens.
+- **The extension files** - the Bell A11y Tester button for Chrome.
 
 ---
 
-## 🌐 Using the Extension
+## Use it
 
-1. Open Chrome
-2. Go to any website
-3. Click the **Bell A11y Tester** icon (should be in your toolbar)
-4. Click **"Test this page"**
-5. Wait for results (a new window opens briefly)
-6. Review the accessibility report!
+1. Open the page you want to test in Chrome.
+2. Click the **Bell A11y Tester** button in the toolbar.
+3. Click **Test this page**.
+4. Don't use the mouse or keyboard while the test runs - NVDA is listening to the page.
+5. The report opens when it finishes.
 
----
-
-## 🆘 If Something Goes Wrong
-
-### Error: "Helper not set up"
-- **Solution**: Make sure you ran the installer
-- Restart Chrome and try again
-
-### Installer won't open
-- Right-click it → "Run as administrator"
-- Restart your computer and try again
-
-### Can't find the extension icon
-- Chrome might have hidden it
-- Click the **puzzle piece icon** in top-right
-- Find "Bell A11y Tester" and pin it
+Reports are saved in `%LOCALAPPDATA%\BellA11yTester\reports`.
 
 ---
 
-## 📢 Getting Updates
+## Updates
 
-The extension **automatically checks for new versions** every day.
+When a new version is out, Chrome shows a **"Bell A11y Tester Update Available"** notification.
 
-When an update is available:
-1. You'll see a notification
-2. Click it
-3. The extension auto-updates
-4. That's it!
+1. Double-click **bell-a11y-setup.cmd** again (the same file - it always fetches the newest version).
+   If you deleted it, download it again from the releases page.
+2. When it says **Setup complete**, close **all** Chrome windows and open Chrome again.
 
-No action needed from you!
+Your reports and history are kept.
 
 ---
 
-## 📚 More Help
+## If something goes wrong
 
-For detailed instructions, see:
-- **Installation Issues**: TEAM-INSTALLATION.md in the GitHub repo
-- **How to Use**: TEAM-README.md in the GitHub repo
-- **GitHub Repo**: https://github.com/JamesBayford/bell-a11y-tester
+**"The helper is not set up"** - run `bell-a11y-setup.cmd`, then close and reopen Chrome.
 
----
+**"nvda.exe is already running"** - close your own NVDA first. The tool needs to start its own copy while it tests.
 
-## ✨ You're Ready!
+**Setup stopped with a red message** - run it again; most problems are network hiccups. If it keeps failing,
+send a screenshot of the window to James.
 
-Just download the installer and run it. Everything else is automatic! 🚀
+**"Load unpacked" or "Developer mode" is missing or greyed out** - your Chrome is restricted by IT policy.
+Contact James.
 
-**Questions?** Ask your team lead or check the documentation.
+**Can't find the button** - click the puzzle-piece icon in Chrome's toolbar and pin **Bell A11y Tester**.

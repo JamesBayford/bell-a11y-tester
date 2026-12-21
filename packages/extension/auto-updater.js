@@ -14,10 +14,7 @@ async function checkForUpdates() {
 
     // Fetch latest release from GitHub
     const response = await fetch(RELEASES_URL);
-    if (!response.ok) {
-      console.log("Could not check for updates (GitHub API issue)");
-      return;
-    }
+    if (!response.ok) return;
 
     const latestRelease = await response.json();
     const latestVersion = latestRelease.tag_name.replace(/^v/, "");
@@ -39,11 +36,11 @@ async function checkForUpdates() {
         type: "basic",
         iconUrl: "/images/icon-128.png",
         title: "Bell A11y Tester Update Available",
-        message: `Version ${latestVersion} is available. Click to download.`,
+        message: `Version ${latestVersion} is available. Click for how to update (run bell-a11y-setup.cmd again).`,
       });
     }
-  } catch (error) {
-    console.log("Update check failed:", error.message);
+  } catch {
+    // Offline or GitHub unreachable: try again at the next check.
   }
 }
 

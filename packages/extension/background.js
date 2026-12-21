@@ -1,8 +1,6 @@
 // Talks to the local helper (native messaging) and keeps the run state in session storage for the popup.
-// Also handles auto-updates via GitHub releases
-
-// @ts-ignore - Import auto-updater module
-import("./auto-updater.js").catch((e) => console.error("Failed to load auto-updater:", e));
+// Also checks GitHub releases for updates (service workers only allow static imports).
+import "./auto-updater.js";
 
 const HOST = "com.bell.a11y_tester";
 const NOT_INSTALLED_HINT =

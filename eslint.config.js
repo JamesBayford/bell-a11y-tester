@@ -8,7 +8,7 @@ export default tseslint.config(
   {
     files: ["packages/extension/**/*.js"],
     languageOptions: {
-      globals: { chrome: "readonly", document: "readonly", crypto: "readonly", window: "readonly", URL: "readonly" },
+      globals: { chrome: "readonly", document: "readonly", crypto: "readonly", window: "readonly", URL: "readonly", fetch: "readonly" },
     },
   },
   {

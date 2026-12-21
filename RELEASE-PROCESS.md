@@ -1,206 +1,56 @@
-# Release Process for Bell A11y Tester
+# Release Process (maintainers)
 
-This guide explains how to publish a new release that your team can access.
+Pushing a `v*` tag makes GitHub Actions ([release.yml](./.github/workflows/release.yml)) build on Windows and
+publish a GitHub Release with the four files teammates need. Nothing is uploaded by hand.
 
-## Quick Start (Recommended)
+## Steps
 
-The entire release process is **automated via GitHub Actions**. You just need to create a git tag!
-
-### Step 1: Update Version Number
-
-Update the version in all package.json files:
-
-```bash
-# packages/core/package.json
-# packages/cli/package.json
-# packages/extension/package.json
-# packages/host/package.json
-```
-
-Change:
-```json
-"version": "0.7.1"
-```
-to:
-```json
-"version": "0.8.0"
-```
-
-### Step 2: Commit Your Changes
-
-```bash
-git add .
-git commit -m "Release v0.8.0
-
-- Add accessibility check for ARIA labels
-- Fix keyboard navigation in modals
-- Improve report UI
-
-Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-```
-
-### Step 3: Create a Release Tag
-
-```bash
-# Create and push a tag - this automatically triggers the release workflow
-git tag v0.8.0
-git push origin v0.8.0
-```
-
-That's it! GitHub Actions will now:
-1. ✅ Build your project
-2. ✅ Package the Chrome extension
-3. ✅ Create a GitHub Release with the zip file attached
-4. ✅ Your team can download and use the extension immediately
-
----
-
-## Monitoring the Release
-
-1. Go to your GitHub repository
-2. Click the **"Actions"** tab
-3. Look for the "Release" workflow
-4. Watch it complete (usually 2-3 minutes)
-
-When done:
-- Go to **"Releases"** tab
-- Click the latest release
-- Download `bell-a11y-extension.zip`
-
----
-
-## Manual Release (If Automation Fails)
-
-If you need to manually create a release:
-
-### Step 1: Build the Extension
-
-```bash
+```powershell
+node scripts/set-version.mjs 0.10.0   # sets the version everywhere (packages, manifest, lockfile, version.ts)
 npm run build
+npm test
+npm run lint
+git commit -am "Release v0.10.0: <what changed>"
+git tag v0.10.0
+git push origin master --tags
+```
+
+Then watch https://github.com/JamesBayford/bell-a11y-tester/actions until the run is green, and check that the
+release at https://github.com/JamesBayford/bell-a11y-tester/releases/latest has these assets:
+
+| Asset | What it is |
+|---|---|
+| `bell-a11y-setup.cmd` | What teammates double-click. Downloads and runs the latest `bell-a11y-setup.ps1`. |
+| `bell-a11y-setup.ps1` | Installer/updater ([scripts/team-setup.ps1](./scripts/team-setup.ps1)). |
+| `bell-a11y-helper.zip` | Prebuilt helper + production `node_modules` ([scripts/build-installer.mjs](./scripts/build-installer.mjs)). |
+| `bell-a11y-extension.zip` | The Chrome extension ([scripts/build-extension.mjs](./scripts/build-extension.mjs)). |
+
+## Testing the installer locally before tagging
+
+```powershell
 node scripts/build-extension.mjs
+npm run build-installer
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\team-setup.ps1 -SourceDir "$PWD\dist" -InstallRoot "$env:TEMP\bell-a11y-test" -NoPause
 ```
 
-This creates `dist/bell-a11y-extension.zip`
+`-InstallRoot` keeps it away from your real install, but it still re-registers the Chrome helper. Afterwards, point
+Chrome back at your dev build with:
 
-### Step 2: Create GitHub Release Manually
-
-1. Go to your GitHub repository
-2. Click **"Releases"** → **"Draft a new release"**
-3. **Tag version**: `v0.8.0` (must start with 'v')
-4. **Release title**: `Bell A11y Tester v0.8.0`
-5. **Description**: Write what changed
-6. **Upload binaries**: Drag and drop `dist/bell-a11y-extension.zip`
-7. Click **"Publish release"**
-
----
-
-## Communication Template
-
-After publishing a release, you can share this with your team:
-
----
-
-### 📢 New Bell A11y Tester Release Available
-
-**Version**: 0.8.0
-
-**What's New**:
-- Add accessibility check for ARIA labels
-- Fix keyboard navigation in modals
-- Improve report UI
-
-**How to Update**:
-
-1. Download the latest extension from [Releases](https://github.com/[your-org]/bell-a11y-tester/releases)
-2. Extract the ZIP file
-3. Remove the old version from Chrome (chrome://extensions → Remove)
-4. Load the new version (chrome://extensions → Load unpacked)
-
-**Questions?** Check the [Team Installation Guide](./TEAM-INSTALLATION.md)
-
----
-
-## Troubleshooting
-
-### "Release workflow failed"
-
-1. Check the error in the GitHub Actions logs
-2. Common issues:
-   - Version number not updated in all files
-   - Build errors (run `npm run build` locally to check)
-   - Missing permissions
-
-### "ZIP file not attached to release"
-
-Check that `scripts/build-extension.mjs` ran successfully:
-
-```bash
-npm run build
-node scripts/build-extension.mjs
-ls -la dist/bell-a11y-extension.zip
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-host.ps1
 ```
 
-### Manual build command
+## If a release run fails
 
-If automated release fails, you can manually build and release:
+Fix the problem, then move the tag to the fixed commit (no release was published, so this is safe):
 
-```bash
-# Build everything
-npm ci
-npm run build
-npm test  # optional but recommended
-
-# Package extension
-node scripts/build-extension.mjs
-
-# Check the ZIP was created
-ls -la dist/bell-a11y-extension.zip
+```powershell
+git push origin :refs/tags/v0.10.0
+git tag -f v0.10.0
+git push origin master --tags
 ```
 
-Then manually upload to GitHub Releases.
+## How teammates get updates
 
----
-
-## Version Numbering
-
-Use **semantic versioning** (MAJOR.MINOR.PATCH):
-
-- **v0.8.0** (MINOR): New features, backward compatible
-- **v0.8.1** (PATCH): Bug fixes only
-- **v1.0.0** (MAJOR): Breaking changes
-
----
-
-## Files to Update for a Release
-
-When releasing version X.Y.Z, update these files:
-
-```
-packages/cli/package.json              → "version": "X.Y.Z"
-packages/core/package.json             → "version": "X.Y.Z"
-packages/extension/package.json        → "version": "X.Y.Z"
-packages/host/package.json             → "version": "X.Y.Z"
-```
-
-Optionally update root `package.json` too if it has a version field.
-
----
-
-## Checklist Before Release
-
-- [ ] All tests passing locally: `npm test`
-- [ ] Code lints cleanly: `npm run lint`
-- [ ] Build succeeds: `npm run build`
-- [ ] Extension builds: `node scripts/build-extension.mjs`
-- [ ] Version numbers updated in all packages
-- [ ] Commit message is clear and descriptive
-- [ ] Tag created with correct version number
-
----
-
-## Questions?
-
-Refer to:
-- [Team Installation Guide](./TEAM-INSTALLATION.md) - For team members installing the tool
-- GitHub Actions Documentation - For workflow details
-- Your team lead - For release strategy questions
+The extension checks the latest GitHub release daily and shows a Chrome notification when it is newer than the
+installed version. Teammates run `bell-a11y-setup.cmd` again and restart Chrome.
