@@ -1,7 +1,12 @@
 // Talks to the local helper (native messaging) and keeps the run state in session storage for the popup.
+// Also handles auto-updates via GitHub releases
+
+// @ts-ignore - Import auto-updater module
+import("./auto-updater.js").catch((e) => console.error("Failed to load auto-updater:", e));
+
 const HOST = "com.bell.a11y_tester";
 const NOT_INSTALLED_HINT =
-  "The helper is not set up. In the tool folder run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-host.ps1";
+  "The helper is not set up. Download the installer from: https://github.com/JamesBayford/bell-a11y-tester/releases";
 
 let port = null;
 
